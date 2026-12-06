@@ -32,7 +32,7 @@ Then open http://localhost:5192.
 ## Set it up for a new client (about 30 minutes)
 
 1. Copy this whole folder and rename it after the client.
-2. In `js/config.js`: change `shop` (name, phone, address, colour, invoice prefix), the `products`, `delivery` fees and `payments`.
+2. In `js/config.js`: change `shop` (name, phone, address, colour, invoice prefix), the starting `products`, `delivery` fees and `payments`. (After that, the owner can edit products themselves in the app.)
 3. Logo: put their logo in `icons/` and set `logo: "icons/their-logo.png"` (a square PNG works best).
 4. In `manifest.json`: change `name`, `short_name` and `theme_color`. Replace `icons/icon-192.png` and `icon-512.png` with their icon.
 5. In `sw.js`: change `VERSION` (e.g. `"sib-v2"`) **every time you update files**, so installed phones pick up the change.
@@ -49,7 +49,8 @@ The demo keeps orders **inside one browser**. For a paying client:
 
 ## Good to know
 
-- **Sizes and colours:** give a product `sizes: ["S", "M", "L"]` and/or `colours: ["Blue", "Red"]` in `config.js`. Leave them out for free-size items. Add any new colour name to `colourHex` to get its colour dot.
+- **Products:** the owner manages them in the app (**Products** screen): add new designs, change prices, set sizes and colours, hide sold-out items, or delete them. The `products` list in `config.js` is only the **starting list** a new client sees on day one. Changing prices never changes invoices that were already made.
+- **Sizes and colours in config.js:** give a product `sizes: ["S", "M", "L"]` and/or `colours: ["Blue", "Red"]`. Leave them out for free-size items. Add any new colour name to `colourHex` to get its colour dot (colours without one get a grey dot).
 - **Advance payments:** the order form has a **Paid now** box. It fills itself in automatically (cash on delivery = 0, other methods = full amount), and the owner can type an advance instead. Invoices then show the advance and the **balance due**. Marking an order **Delivered** counts the balance as collected.
 - **Cancel / edit:** open an invoice → **Edit order** (the invoice number stays the same) or **Cancel this order** (removed from sales and reports, and can be restored).
 - **Sinhala / Tamil:** names and addresses in any language print correctly in PDFs. Non-English text is drawn by the browser and placed in the PDF as a sharp image, because the PDF library can't arrange Sinhala vowel signs itself.

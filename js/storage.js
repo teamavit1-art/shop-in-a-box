@@ -88,5 +88,29 @@ window.Store = (function () {
 
   async function resetDemo() { seed(); }
 
-  return { getOrders, getOrder, addOrder, updateOrder, getBrand, saveBrand, resetBrand, resetDemo };
+  // Products: config.js gives the starting list; the owner can then add,
+  // edit, hide or delete products from the Products screen.
+  // (Kept synchronous like getBrand, because the screens read it while drawing.)
+  const KEY_PRODUCTS = "sib.products";
+  function getProducts() {
+    const saved = read(KEY_PRODUCTS, null);
+    return (saved || SHOP_CONFIG.products).map(p => Object.assign({ active: true }, p));
+  }
+  function saveProduct(p) {
+    const list = getProducts();
+    const i = list.findIndex(x => x.id === p.id);
+    if (i >= 0) list[i] = p; else list.push(p);
+    write(KEY_PRODUCTS, list);
+    return p;
+  }
+  function deleteProduct(id) {
+    write(KEY_PRODUCTS, getProducts().filter(p => p.id !== id));
+  }
+  function resetProducts() {
+    try { localStorage.removeItem(KEY_PRODUCTS); } catch (e) {}
+    delete mem[KEY_PRODUCTS];
+  }
+
+  return { getOrders, getOrder, addOrder, updateOrder, getBrand, saveBrand, resetBrand, resetDemo,
+           getProducts, saveProduct, deleteProduct, resetProducts };
 })();

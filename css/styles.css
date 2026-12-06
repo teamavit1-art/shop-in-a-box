@@ -325,6 +325,42 @@ textarea.input { height: auto; min-height: 70px; padding: 10px 13px; resize: ver
   font-size: 28px; font-weight: 800; letter-spacing: .12em; text-transform: uppercase; opacity: .8;
 }
 
+/* ---------- Products management ---------- */
+.tabs { display: inline-flex; gap: 4px; padding: 4px; margin-bottom: 18px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; }
+.tabs a { display: inline-flex; align-items: center; gap: 7px; height: 36px; padding: 0 14px; border-radius: 9px; font-weight: 600; font-size: 14px; color: var(--muted); transition: background .2s, color .2s; }
+.tabs a.active { background: var(--accent-soft); color: var(--accent-strong); }
+.title-link { margin-left: auto; font-size: 13px; font-weight: 600; color: var(--accent-strong); }
+.prod-row .swatch { width: 40px; height: 40px; }
+.order-row.is-hidden .order-name, .order-row.is-hidden .order-amt { color: var(--faint); }
+.product.is-hidden { opacity: .55; }
+.badge.hidden-b { color: var(--muted); background: var(--bg); }
+.badge.hidden-b::before { display: none; }
+.reset-row { text-align: center; margin-top: 14px; }
+
+.pe-layout { display: grid; grid-template-columns: 1fr 340px; gap: 18px; align-items: start; }
+.pe-side { position: sticky; top: 24px; }
+.pe-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 22px; padding-top: 18px; border-top: 1px solid var(--line); flex-wrap: wrap; }
+.pe-buttons { display: flex; gap: 10px; }
+.tag-list { display: flex; flex-wrap: wrap; gap: 6px; min-height: 34px; align-items: center; }
+.tag { display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 4px 0 12px; border-radius: 99px; background: var(--accent-soft); color: var(--accent-strong); font-weight: 600; font-size: 13.5px; }
+.tag .cdot { margin-right: 0; }
+.tag button { width: 26px; height: 26px; border-radius: 50%; border: 0; background: transparent; color: inherit; font-size: 17px; line-height: 1; display: grid; place-items: center; }
+.tag button:hover { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+.presets { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 10px; }
+.presets > span { font-size: 12.5px; color: var(--muted); margin-right: 2px; }
+.add-row { display: flex; gap: 8px; margin-top: 10px; }
+.add-row .input { height: 38px; font-size: 15px; }
+.add-row .btn { height: 38px; flex-shrink: 0; }
+
+.switch-row { display: flex !important; align-items: flex-start; gap: 12px; cursor: pointer; color: var(--text) !important; font-size: 14px !important; font-weight: 400 !important; }
+.switch-row input { position: absolute; opacity: 0; pointer-events: none; }
+.switch { width: 44px; height: 26px; border-radius: 99px; background: var(--line-strong); position: relative; flex-shrink: 0; transition: background .2s; margin-top: 1px; }
+.switch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.2); transition: transform .25s var(--ease); }
+.switch-row input:checked + .switch { background: var(--green); }
+.switch-row input:checked + .switch::after { transform: translateX(18px); }
+.switch-row input:focus-visible + .switch { box-shadow: 0 0 0 3px var(--accent-soft); }
+.switch-row small { display: block; color: var(--muted); font-size: 12.5px; margin-top: 2px; }
+
 .summary { position: sticky; top: 24px; }
 .sum-lines { padding: 6px 22px 4px; }
 .sum-item { display: flex; justify-content: space-between; gap: 10px; font-size: 13.5px; padding: 5px 0; }
@@ -505,7 +541,13 @@ textarea.input { height: auto; min-height: 70px; padding: 10px 13px; resize: ver
   .bars { height: 170px; gap: 6px; }
   .bar-val { font-size: 10px; }
 
-  .order-layout { grid-template-columns: 1fr; }
+  .order-layout, .pe-layout { grid-template-columns: 1fr; }
+  .pe-side { position: static; }
+  .tabs { display: flex; }
+  .tabs a { flex: 1; justify-content: center; }
+  .pe-buttons { width: 100%; }
+  .pe-buttons .btn { flex: 1; }
+  .pe-actions { flex-direction: column-reverse; align-items: stretch; }
   .summary { position: static; }
   .summary .sum-foot { display: none; }
   .products { grid-template-columns: 1fr; }

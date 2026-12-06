@@ -49,6 +49,7 @@ Go back to **Home**. Everything is now in their name and colours.
 - *"What if I lose my phone?"* Your orders are saved online (Google Sheet), not just on the phone. You can even open the Sheet yourself.
 - *"Can my helper use it too?"* Yes, on their own phone, with the same orders.
 - *"Sinhala?"* Customer names and addresses in Sinhala or Tamil already print correctly on invoices. The screens themselves can be translated too.
+- *"New designs every week?"* Tap **Products → Add product**: name, price, sizes, colours. It's on the order screen straight away. Sold out? Switch it off and back on later. You never need to call me for that.
 - *"Customer cancelled?"* Open the invoice → **Cancel this order**. It drops out of your sales automatically.
 
-After the demo: **Branding → Reset to Lassana Threads**.
+After the demo: **Branding → Reset to Lassana Threads**, and if you added a product, **Products → Reset to the sample product list**.

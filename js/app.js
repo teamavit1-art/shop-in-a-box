@@ -17,6 +17,8 @@
     draft: freshDraft(),      // customer / delivery / payment fields
     editingId: null,          // set when editing an existing order
     productQuery: "",
+    pmQuery: "",              // search on the Products screen
+    pd: null,                 // product being added/edited
     orderQuery: "",
     orderFilter: "all",
     reportDay: U.dayKey(new Date())
@@ -34,8 +36,11 @@
     { route: "new", label: "New order", short: "New", icon: "plus", cta: true },
     { route: "orders", label: "Orders", icon: "list" },
     { route: "report", label: "Daily report", short: "Report", icon: "chart" },
+    { route: "products", label: "Products", icon: "bag" },
     { route: "settings", label: "Branding", icon: "palette" }
   ];
+  // The phone's bottom bar has room for 5: "Shop" opens Products and Branding (tabs at the top)
+  const BOTTOM_NAV = [NAV[0], NAV[1], NAV[2], NAV[3], { route: "products", label: "Shop", icon: "bag", group: ["products", "settings"] }];
 
   /* ------------------------------------------------------------------
      BRANDING — applies the shop's name, logo and colour everywhere
@@ -62,8 +67,8 @@
     $("#side-nav").innerHTML = NAV.map(n =>
       '<a class="nav-item' + (n.route === active ? " active" : "") + '" href="#/' + n.route + '">' + Icon(n.icon) + n.label +
       (n.cta ? '<span class="nav-cta">' + Icon("plus", 14) + "</span>" : "") + "</a>").join("");
-    $("#bottom-nav").innerHTML = NAV.map(n =>
-      '<a class="bn-item' + (n.route === active ? " active" : "") + '" href="#/' + n.route + '">' +
+    $("#bottom-nav").innerHTML = BOTTOM_NAV.map(n =>
+      '<a class="bn-item' + (n.route === active || (n.group && n.group.includes(active)) ? " active" : "") + '" href="#/' + n.route + '">' +
       (n.cta ? '<span class="bn-plus">' + Icon("plus", 24) + "</span>" : Icon(n.icon, 22) + "<span>" + (n.short || n.label) + "</span>") + "</a>").join("");
   }
 
@@ -75,10 +80,12 @@
     const [path, query] = hash.split("?");
     const [name, id] = path.split("/");
     const params = new URLSearchParams(query || "");
-    const views = { dashboard: viewDashboard, new: viewNew, edit: viewEdit, orders: viewOrders, invoice: viewInvoice, report: viewReport, settings: viewSettings };
+    const views = { dashboard: viewDashboard, new: viewNew, edit: viewEdit, orders: viewOrders, invoice: viewInvoice, report: viewReport,
+                    products: viewProducts, product: viewProductEdit, settings: viewSettings };
     const fn = views[name] || viewDashboard;
+    const navFor = { invoice: "orders", edit: "orders", product: "products" };
 
-    renderNav(name === "invoice" || name === "edit" ? "orders" : (views[name] ? name : "dashboard"));
+    renderNav(navFor[name] || (views[name] ? name : "dashboard"));
     await fn(id, params);
     viewEl.classList.remove("enter"); void viewEl.offsetWidth; viewEl.classList.add("enter");
     window.scrollTo({ top: 0 });
@@ -230,8 +237,9 @@
   /* ------------------------------------------------------------------
      SCREEN: NEW ORDER  /  EDIT ORDER  (same form)
      ------------------------------------------------------------------ */
-  const productById = id => C.products.find(p => p.id === id);
+  const productById = id => Store.getProducts().find(p => p.id === id);
   const hasOptions = p => !!((p.sizes && p.sizes.length) || (p.colours && p.colours.length));
+  const productCode = p => (p.sku || "").split("-")[0] || U.initials(p.name);
 
   function addLine(p, size, colour) {
     const line = state.cart.find(l => l.productId === p.id && l.size === size && l.colour === colour);
@@ -283,7 +291,8 @@
       (editing ? "" : '<div class="head-actions"><button class="btn btn-sm" data-action="quick-fill">' + Icon("refresh", 16) + "Fill sample customer</button></div>") + "</div>" +
 
       '<div class="order-layout order-page"><div>' +
-        '<div class="card card-pad"><div class="section-title"><span class="step-n">1</span>Products</div>' +
+        '<div class="card card-pad"><div class="section-title"><span class="step-n">1</span>Products' +
+          '<a class="title-link" href="#/products">Manage products</a></div>' +
           '<div class="search" style="margin-bottom:12px">' + Icon("search", 18) + '<input id="p-search" placeholder="Search products…" value="' + U.esc(state.productQuery) + '"></div>' +
           '<div class="products" id="products"></div></div>' +
 
@@ -323,13 +332,13 @@
 
   function renderProducts() {
     const q = state.productQuery.toLowerCase();
-    const list = C.products.filter(p => !q || (p.name + " " + p.sku + " " + p.category + " " + (p.colours || []).join(" ")).toLowerCase().includes(q));
+    const list = Store.getProducts().filter(p => p.active !== false).filter(p => !q || (p.name + " " + p.sku + " " + p.category + " " + (p.colours || []).join(" ")).toLowerCase().includes(q));
     $("#products").innerHTML = list.length ? list.map(p => {
       const inCart = state.cart.filter(l => l.productId === p.id).reduce((s, l) => s + l.qty, 0);
-      const hint = p.sizes ? p.sizes.join(" · ") : p.colours ? p.colours.length + " colours" : "";
+      const hint = p.sizes && p.sizes.length ? p.sizes.join(" · ") : p.colours && p.colours.length ? p.colours.length + " colours" : "";
       const open = state.picker === p.id;
       let html = '<div class="product' + (inCart ? " in-cart" : "") + (open ? " picking" : "") + '">' +
-        '<div class="product-top"><div class="swatch">' + U.esc(p.sku.split("-")[0]) + '</div><div style="min-width:0"><div class="product-name">' + U.esc(p.name) +
+        '<div class="product-top"><div class="swatch">' + U.esc(productCode(p)) + '</div><div style="min-width:0"><div class="product-name">' + U.esc(p.name) +
         '</div><div class="product-price num">' + U.money(p.price) + (hint ? ' <span class="p-hint">· ' + U.esc(hint) + "</span>" : "") +
         (inCart ? ' <span class="in-count">' + inCart + " added</span>" : "") + "</div></div></div>" +
         (open ? "" : '<button class="add-btn" data-add="' + p.id + '">' + Icon("plus", 15) + "Add</button>");
@@ -631,13 +640,170 @@
   }
 
   /* ------------------------------------------------------------------
+     SCREEN: PRODUCTS  (list)  and  PRODUCT EDITOR  (#/product/<id|new>)
+     ------------------------------------------------------------------ */
+  const SIZE_PRESETS = { adult: ["S", "M", "L", "XL", "XXL"], kids: ["2-3Y", "4-5Y", "6-7Y", "8-9Y", "10-11Y"], none: [] };
+
+  function shopTabs(active) {
+    return '<div class="tabs">' +
+      '<a class="' + (active === "products" ? "active" : "") + '" href="#/products">' + Icon("bag", 16) + "Products</a>" +
+      '<a class="' + (active === "settings" ? "active" : "") + '" href="#/settings">' + Icon("palette", 16) + "Branding</a></div>";
+  }
+  function productHint(p) {
+    const parts = [];
+    if (p.sizes && p.sizes.length) parts.push(p.sizes.join(" · "));
+    if (p.colours && p.colours.length) parts.push(p.colours.length === 1 ? p.colours[0] : p.colours.length + " colours");
+    return parts.join("  ·  ") || "Free size";
+  }
+
+  async function viewProducts() {
+    state.pd = null; // forget any half-finished edit
+    viewEl.innerHTML = shopTabs("products") +
+      '<div class="page-head"><div><h1>Products</h1><div class="sub">Add new designs, change prices, or hide items that are sold out.</div></div>' +
+      '<div class="head-actions"><a class="btn btn-primary" href="#/product/new">' + Icon("plus", 18) + "Add product</a></div></div>" +
+      '<div class="card"><div class="toolbar"><label class="search">' + Icon("search", 18) +
+      '<input id="pm-search" placeholder="Search products…" value="' + U.esc(state.pmQuery || "") + '"></label></div><div id="pm-list"></div></div>' +
+      '<div class="reset-row"><button class="link-btn" data-action="products-reset">Reset to the sample product list</button></div>';
+    renderProductList();
+  }
+
+  function renderProductList() {
+    const q = (state.pmQuery || "").toLowerCase().trim();
+    const list = Store.getProducts().filter(p => !q || (p.name + " " + p.sku + " " + p.category + " " + (p.colours || []).join(" ")).toLowerCase().includes(q));
+    if (!list.length) {
+      $("#pm-list").innerHTML = '<div class="empty">' + Icon("bag", 28) + (q ? "No products match." : "No products yet — tap “Add product”.") + "</div>";
+      return;
+    }
+    const cats = [];
+    list.forEach(p => { const c = p.category || "Other"; if (!cats.includes(c)) cats.push(c); });
+    $("#pm-list").innerHTML = cats.map(cat => {
+      const items = list.filter(p => (p.category || "Other") === cat);
+      return '<div class="list-group-title">' + U.esc(cat) + " · " + items.length + '</div><ul class="order-list">' + items.map(p =>
+        '<li><a class="order-row prod-row' + (p.active === false ? " is-hidden" : "") + '" href="#/product/' + p.id + '">' +
+        '<div class="swatch">' + U.esc(productCode(p)) + '</div>' +
+        '<div class="order-main"><div class="order-name">' + U.esc(p.name) + '</div><div class="order-meta">' + U.esc(productHint(p)) + "</div></div>" +
+        '<div class="order-right"><div class="order-amt num">' + U.money(p.price) + "</div>" +
+        (p.active === false ? '<span class="badge hidden-b">Hidden</span>' : "") + "</div></a></li>").join("") + "</ul>";
+    }).join("");
+  }
+
+  async function viewProductEdit(id) {
+    const existing = id && id !== "new" ? productById(id) : null;
+    if (id !== "new" && !existing) { viewEl.innerHTML = '<div class="empty">Product not found. <a href="#/products">Back to products</a></div>'; return; }
+    if (!state.pd || state.pd._for !== id) {
+      state.pd = existing
+        ? { _for: id, name: existing.name, price: String(existing.price), category: existing.category || "", sku: existing.sku || "",
+            sizes: (existing.sizes || []).slice(), colours: (existing.colours || []).slice(), active: existing.active !== false }
+        : { _for: id, name: "", price: "", category: "", sku: "", sizes: [], colours: [], active: true };
+    }
+    const d = state.pd;
+    const cats = [...new Set(Store.getProducts().map(p => p.category).filter(Boolean))];
+
+    viewEl.innerHTML =
+      '<a class="back-link" href="#/products">' + Icon("back", 16) + "All products</a>" +
+      '<div class="page-head"><div><h1>' + (existing ? "Edit product" : "Add a product") + '</h1><div class="sub">' +
+      (existing ? "Changing the price won't change invoices you've already sent." : "It appears on the New order screen as soon as you save.") + "</div></div></div>" +
+      '<div class="pe-layout"><div class="card card-pad"><div class="form-grid">' +
+        '<div class="field full"><label for="pe-name">Product name</label><input class="input" id="pe-name" data-pfield="name" autocomplete="off" placeholder="e.g. Batik Maxi Dress" value="' + U.esc(d.name) + '"></div>' +
+        '<div class="field"><label for="pe-price">Price (Rs.)</label><input class="input num" id="pe-price" data-pfield="price" inputmode="numeric" autocomplete="off" placeholder="e.g. 4500" value="' + U.esc(d.price) + '"></div>' +
+        '<div class="field"><label for="pe-cat">Category</label><input class="input" id="pe-cat" data-pfield="category" list="pe-cats" autocomplete="off" placeholder="e.g. Women" value="' + U.esc(d.category) + '">' +
+          '<datalist id="pe-cats">' + cats.map(c => '<option value="' + U.esc(c) + '">').join("") + "</datalist></div>" +
+        '<div class="field full"><label>Sizes</label><div id="pe-sizes"></div></div>' +
+        '<div class="field full"><label>Colours</label><div id="pe-colours"></div></div>' +
+        '<div class="field full"><label class="switch-row"><input type="checkbox" id="pe-active"' + (d.active ? " checked" : "") + '><span class="switch"></span>' +
+          "<span><b>Show on the New order screen</b><small>Turn off when it's sold out. You can turn it back on any time.</small></span></label></div>" +
+        '<div class="field full"><label for="pe-sku">Product code <span class="muted" style="font-weight:400">(optional — made for you if empty)</span></label>' +
+          '<input class="input" id="pe-sku" data-pfield="sku" autocomplete="off" placeholder="e.g. BTK-MAX" value="' + U.esc(d.sku) + '"></div>' +
+      "</div>" +
+      '<div class="pe-actions">' + (existing ? '<button class="link-btn danger" data-action="product-delete">Delete product</button>' : "<span></span>") +
+        '<div class="pe-buttons"><a class="btn" href="#/products">Cancel</a><button class="btn btn-primary" data-action="product-save">' + Icon("check", 17) +
+        (existing ? "Save changes" : "Add product") + "</button></div></div>" +
+      "</div>" +
+      '<div class="card card-pad pe-side"><div class="section-title">How it will look</div><div id="pe-preview"></div>' +
+      '<div class="field-hint" style="margin-top:12px">This is how the product shows on the New order screen.</div></div></div>';
+    renderSizeEditor(); renderColourEditor(); renderProductPreview();
+  }
+
+  function renderSizeEditor() {
+    const d = state.pd, el = $("#pe-sizes"); if (!el) return;
+    el.innerHTML = '<div class="tag-list">' + (d.sizes.length
+        ? d.sizes.map((s, i) => '<span class="tag">' + U.esc(s) + '<button data-rm-size="' + i + '" aria-label="Remove ' + U.esc(s) + '">×</button></span>').join("")
+        : '<span class="muted" style="font-size:13px">No sizes — free size (good for sarees, scarves, bags)</span>') + "</div>" +
+      '<div class="presets"><span>Quick fill:</span>' +
+        '<button class="chip chip-sm" data-size-preset="adult">S to XXL</button>' +
+        '<button class="chip chip-sm" data-size-preset="kids">Kids ages</button>' +
+        '<button class="chip chip-sm" data-size-preset="none">Free size</button></div>' +
+      '<div class="add-row"><input class="input" id="pe-size-in" placeholder="Add a size, e.g. 3XL" autocomplete="off"><button class="btn btn-sm" data-action="add-size">' + Icon("plus", 15) + "Add</button></div>";
+  }
+
+  function renderColourEditor() {
+    const d = state.pd, el = $("#pe-colours"); if (!el) return;
+    const suggestions = Object.keys(C.colourHex || {}).filter(c => !d.colours.includes(c));
+    el.innerHTML = '<div class="tag-list">' + (d.colours.length
+        ? d.colours.map((c, i) => '<span class="tag">' + colourDot(c) + U.esc(c) + '<button data-rm-colour="' + i + '" aria-label="Remove ' + U.esc(c) + '">×</button></span>').join("")
+        : '<span class="muted" style="font-size:13px">No colours — one design only</span>') + "</div>" +
+      (suggestions.length ? '<div class="presets"><span>Tap to add:</span>' + suggestions.map(c =>
+        '<button class="chip chip-sm" data-add-colour-name="' + U.esc(c) + '">' + colourDot(c) + U.esc(c) + "</button>").join("") + "</div>" : "") +
+      '<div class="add-row"><input class="input" id="pe-colour-in" placeholder="Another colour, e.g. Peach" autocomplete="off"><button class="btn btn-sm" data-action="add-colour">' + Icon("plus", 15) + "Add</button></div>";
+  }
+
+  function renderProductPreview() {
+    const d = state.pd, el = $("#pe-preview"); if (!el) return;
+    const p = { name: d.name || "Product name", price: Number(d.price) || 0, sku: d.sku || makeSku(d.name || "New"), sizes: d.sizes, colours: d.colours };
+    el.innerHTML = '<div class="product' + (d.active ? "" : " is-hidden") + '"><div class="product-top"><div class="swatch">' + U.esc(productCode(p)) +
+      '</div><div style="min-width:0"><div class="product-name">' + U.esc(p.name) + '</div><div class="product-price num">' + U.money(p.price) +
+      ' <span class="p-hint">· ' + U.esc(productHint(p)) + "</span></div></div></div>" +
+      '<span class="add-btn">' + Icon("plus", 15) + "Add</span></div>" +
+      (d.active ? "" : '<div class="field-hint" style="color:var(--amber)">Hidden — customers\' orders can\'t include it until you turn it back on.</div>');
+  }
+
+  // "Batik Maxi Dress" -> "BAT-DRE" (made unique if needed)
+  function makeSku(name, ownId) {
+    const words = String(name).toUpperCase().replace(/[^A-Z0-9 ]/g, " ").split(/\s+/).filter(Boolean);
+    let base = words.length ? words[0].slice(0, 3) + (words.length > 1 ? "-" + words[words.length - 1].slice(0, 3) : "") : "PRD";
+    const taken = Store.getProducts().filter(p => p.id !== ownId).map(p => p.sku);
+    let sku = base, n = 2;
+    while (taken.includes(sku)) sku = base + n++;
+    return sku;
+  }
+
+  function addTags(listKey, inputId) {
+    const inp = $("#" + inputId); if (!inp) return;
+    const values = inp.value.split(",").map(v => v.trim()).filter(Boolean);
+    if (!values.length) { inp.focus(); return; }
+    values.forEach(v => { if (!state.pd[listKey].some(x => x.toLowerCase() === v.toLowerCase())) state.pd[listKey].push(v); });
+    listKey === "sizes" ? renderSizeEditor() : renderColourEditor();
+    renderProductPreview();
+    $("#" + inputId).focus();
+  }
+
+  function saveProduct() {
+    const d = state.pd, id = d._for;
+    const name = d.name.trim(), price = Number(String(d.price).replace(/[^\d.]/g, ""));
+    let bad = false;
+    if (!name) { $("#pe-name").classList.add("invalid"); bad = true; }
+    if (!(price > 0)) { $("#pe-price").classList.add("invalid"); bad = true; }
+    if (bad) { toast("Please add a name and a price", true); return; }
+    const pid = id === "new" ? "p" + Date.now().toString(36) : id;
+    Store.saveProduct({
+      id: pid, name, price: Math.round(price), category: d.category.trim() || "Other",
+      sku: d.sku.trim().toUpperCase() || makeSku(name, pid),
+      sizes: d.sizes.length ? d.sizes.slice() : undefined, colours: d.colours.length ? d.colours.slice() : undefined,
+      active: d.active
+    });
+    state.pd = null;
+    toast(id === "new" ? name + " added" : "Changes saved");
+    location.hash = "#/products";
+  }
+
+  /* ------------------------------------------------------------------
      SCREEN: BRANDING
      ------------------------------------------------------------------ */
   const PRESETS = ["#3b3fb6", "#0f766e", "#9f1239", "#15803d", "#b45309", "#1d4ed8", "#7e22ce", "#db2777", "#27272a"];
 
   async function viewSettings() {
     const b = Store.getBrand();
-    viewEl.innerHTML =
+    viewEl.innerHTML = shopTabs("settings") +
       '<div class="page-head"><div><h1>Branding</h1><div class="sub">Type a shop name, pick a colour — screens, invoices and reports update instantly.</div></div></div>' +
       '<div class="brand-layout"><div class="card card-pad">' +
         '<div class="form-grid">' +
@@ -761,6 +927,12 @@
       renderProducts(); renderSummary(); return;
     }
 
+    // --- product editor ---
+    if (ds.rmSize != null) { state.pd.sizes.splice(+ds.rmSize, 1); renderSizeEditor(); renderProductPreview(); return; }
+    if (ds.rmColour != null) { state.pd.colours.splice(+ds.rmColour, 1); renderColourEditor(); renderProductPreview(); return; }
+    if (ds.sizePreset) { state.pd.sizes = SIZE_PRESETS[ds.sizePreset].slice(); renderSizeEditor(); renderProductPreview(); return; }
+    if (ds.addColourName) { state.pd.colours.push(ds.addColourName); renderColourEditor(); renderProductPreview(); return; }
+
     if (ds.filter) { state.orderFilter = ds.filter; renderOrderList(); return; }
     if (ds.color) { setBrand({ accent: ds.color }, true); $$(".sw").forEach(s => s.classList.toggle("active", s === t)); return; }
     if (ds.status) {
@@ -793,6 +965,19 @@
       }
       case "picker-close": state.picker = null; state.pick = {}; return renderProducts();
       case "save-order": return saveOrder();
+      case "add-size": return addTags("sizes", "pe-size-in");
+      case "add-colour": return addTags("colours", "pe-colour-in");
+      case "product-save": return saveProduct();
+      case "product-delete": {
+        if (!confirm("Delete “" + state.pd.name + "”? Invoices you've already made will still show it.")) return;
+        Store.deleteProduct(state.pd._for); state.pd = null;
+        toast("Product deleted");
+        location.hash = "#/products";
+        return;
+      }
+      case "products-reset":
+        if (!confirm("Go back to the sample product list? Products you added or changed will be lost.")) return;
+        Store.resetProducts(); toast("Sample products restored"); return renderProductList();
       case "quick-fill": return quickFill();
       case "inv-pdf": {
         const o = await Store.getOrder(ds.id);
@@ -855,7 +1040,12 @@
     $("#f-name").value = p[0]; $("#f-phone").value = p[1]; $("#f-city").value = p[2];
     $$(".input.invalid").forEach(i => i.classList.remove("invalid"));
     selectSeg("deliveryId", /Colombo|Dehiwala|Nugegoda/.test(p[2]) ? "colombo" : "outstation");
-    if (!state.cart.length) { addLine(productById("p03"), "M", "Blue"); addLine(productById("p07"), undefined, "Indigo"); renderProducts(); }
+    if (!state.cart.length) {
+      // Add the first two visible products, picking their first size/colour
+      Store.getProducts().filter(x => x.active !== false).slice(2, 4).forEach(pr =>
+        addLine(pr, pr.sizes ? pr.sizes[Math.min(1, pr.sizes.length - 1)] : undefined, pr.colours ? pr.colours[0] : undefined));
+      renderProducts();
+    }
     renderSummary();
   }
 
@@ -873,6 +1063,8 @@
     const t = e.target;
     if (t.id === "p-search") { state.productQuery = t.value; renderProducts(); return; }
     if (t.id === "o-search") { state.orderQuery = t.value; renderOrderList(); return; }
+    if (t.id === "pm-search") { state.pmQuery = t.value; renderProductList(); return; }
+    if (t.dataset.pfield) { state.pd[t.dataset.pfield] = t.value; t.classList.remove("invalid"); renderProductPreview(); return; }
     if (t.id === "f-discount") return amountInput(t, "discount");
     if (t.id === "f-paid") return amountInput(t, "paid");
     if (t.dataset.field) { state.draft[t.dataset.field] = t.value; t.classList.remove("invalid"); return; }
@@ -886,7 +1078,15 @@
     if (t.id === "b-color") { setBrand({ accent: t.value }); $$(".sw").forEach(s => s.classList.remove("active")); return; }
   });
 
+  // Enter in the "add size/colour" boxes = press Add
+  document.addEventListener("keydown", e => {
+    if (e.key !== "Enter") return;
+    if (e.target.id === "pe-size-in") { e.preventDefault(); addTags("sizes", "pe-size-in"); }
+    if (e.target.id === "pe-colour-in") { e.preventDefault(); addTags("colours", "pe-colour-in"); }
+  });
+
   document.addEventListener("change", async e => {
+    if (e.target.id === "pe-active") { state.pd.active = e.target.checked; renderProductPreview(); return; }
     if (e.target.id === "b-logo" && e.target.files[0]) {
       try { setBrand({ logo: await processLogo(e.target.files[0]) }, true); viewSettings(); toast("Logo updated"); }
       catch (err) { toast("Couldn't read that image", true); }
