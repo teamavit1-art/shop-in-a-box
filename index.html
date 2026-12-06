@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Shop in a Box</title>
+  <meta name="description" content="Orders, invoices and daily sales reports for small shops." />
+  <meta name="theme-color" content="#3b3fb6" />
+
+  <!-- Installable app (PWA) -->
+  <link rel="manifest" href="manifest.json" />
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="icons/icon-192.png" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+
+  <link rel="stylesheet" href="css/styles.css" />
+</head>
+<body>
+  <div class="app">
+    <!-- Sidebar (desktop) -->
+    <aside class="sidebar">
+      <div class="brand" id="brand-side"></div>
+      <nav class="side-nav" id="side-nav"></nav>
+      <div class="side-foot">
+        <span class="demo-pill">Demo data</span>
+        <button class="link-btn" data-action="reset-demo">Reset demo</button>
+      </div>
+    </aside>
+
+    <!-- Top bar (mobile) -->
+    <header class="topbar">
+      <div class="brand brand--compact" id="brand-top"></div>
+    </header>
+
+    <main class="main">
+      <div class="view" id="view"></div>
+    </main>
+
+    <!-- Bottom navigation (mobile) -->
+    <nav class="bottom-nav" id="bottom-nav"></nav>
+  </div>
+
+  <div class="toast-wrap" id="toasts" aria-live="polite"></div>
+
+  <!-- Scripts: order matters (config first, app last). No build step needed. -->
+  <script src="vendor/jspdf.umd.min.js"></script>
+  <script src="js/config.js"></script>
+  <script src="js/utils.js"></script>
+  <script src="js/sample-data.js"></script>
+  <script src="js/storage.js"></script>
+  <script src="js/icons.js"></script>
+  <script src="js/pdf.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
