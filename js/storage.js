@@ -27,15 +27,17 @@ window.Store = (function () {
   }
 
   // On first open (or a new day), load fresh sample orders so the demo looks alive
+  // Bump DATA_VERSION when the order format changes, so old demo data is replaced
+  const DATA_VERSION = 2;
   function ensureSeeded() {
     const meta = read(KEY_META, null);
     const today = U.dayKey(new Date());
-    if (!meta || meta.seedDay !== today) seed();
+    if (!meta || meta.seedDay !== today || meta.v !== DATA_VERSION) seed();
   }
   function seed() {
     const orders = SampleData.generate();
     write(KEY_ORDERS, orders);
-    write(KEY_META, { seedDay: U.dayKey(new Date()), nextInvoice: 1001 + orders.length });
+    write(KEY_META, { seedDay: U.dayKey(new Date()), nextInvoice: 1001 + orders.length, v: DATA_VERSION });
   }
 
   async function getOrders() {
@@ -50,7 +52,7 @@ window.Store = (function () {
   async function addOrder(order) {
     ensureSeeded();
     const orders = read(KEY_ORDERS, []);
-    const meta = read(KEY_META, { nextInvoice: 1001 });
+    const meta = read(KEY_META, { nextInvoice: 1001, v: DATA_VERSION });
     const saved = Object.assign({}, order, {
       id: "o" + Date.now().toString(36),
       invoiceNo: getBrand().invoicePrefix + "-" + meta.nextInvoice,

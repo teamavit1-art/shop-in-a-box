@@ -37,6 +37,13 @@ window.SampleData = (function () {
     const now = new Date();
     const r = rng(U.dayKey(now));
     const pick = arr => arr[Math.floor(r() * arr.length)];
+    // Middle sizes (M, L) sell most, like real life
+    const pickSize = sizes => {
+      const w = sizes.map((_, i) => 1 + Math.min(i, sizes.length - 1 - i) * 2);
+      let x = r() * w.reduce((a, b) => a + b, 0);
+      for (let i = 0; i < sizes.length; i++) { x -= w[i]; if (x <= 0) return sizes[i]; }
+      return sizes[0];
+    };
     const weighted = () => {
       const total = C.products.reduce((s, p) => s + (WEIGHTS[p.id] || 3), 0);
       let x = r() * total;
@@ -74,9 +81,11 @@ window.SampleData = (function () {
         const items = [];
         for (let i = 0; i < lineCount; i++) {
           const p = weighted();
-          const existing = items.find(it => it.productId === p.id);
+          const size = p.sizes ? pickSize(p.sizes) : undefined;
+          const colour = p.colours ? pick(p.colours) : undefined;
+          const existing = items.find(it => it.productId === p.id && it.size === size && it.colour === colour);
           if (existing) existing.qty++;
-          else items.push({ productId: p.id, sku: p.sku, name: p.name, price: p.price, qty: r() < 0.85 ? 1 : 2 });
+          else items.push({ productId: p.id, sku: p.sku, name: p.name, price: p.price, qty: r() < 0.85 ? 1 : 2, size, colour });
         }
 
         let deliveryId, city, paymentId;
@@ -99,8 +108,18 @@ window.SampleData = (function () {
           else if (ageDays <= 2) status = r() < 0.5 ? "dispatched" : "delivered";
         }
 
+        // A few orders get cancelled; some COD customers pay an advance
+        if (ageDays >= 1 && r() < 0.03) status = "cancelled";
+        const order = { items, discount: 0, deliveryFee: delivery.fee };
+        const discount = r() < 0.15 ? pick([250, 300, 500]) : 0;
+        order.discount = discount;
+        const total = U.totals(order).total;
+        let paid = total;
+        if (paymentId === "cod" && status !== "delivered") paid = r() < 0.2 ? Math.round(total / 2 / 100) * 100 : 0;
+
         orders.push({
           id: "o" + created.getTime().toString(36) + Math.floor(r() * 1e4).toString(36),
+          paid,
           createdAt: created.toISOString(),
           customer: {
             name: pick(CUSTOMERS),
@@ -109,7 +128,7 @@ window.SampleData = (function () {
           },
           channel,
           items,
-          discount: r() < 0.15 ? pick([250, 300, 500]) : 0,
+          discount,
           deliveryId,
           deliveryFee: delivery.fee,
           paymentId,

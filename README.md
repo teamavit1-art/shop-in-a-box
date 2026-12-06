@@ -49,6 +49,9 @@ The demo keeps orders **inside one browser**. For a paying client:
 
 ## Good to know
 
+- **Sizes and colours:** give a product `sizes: ["S", "M", "L"]` and/or `colours: ["Blue", "Red"]` in `config.js`. Leave them out for free-size items. Add any new colour name to `colourHex` to get its colour dot.
+- **Advance payments:** the order form has a **Paid now** box. It fills itself in automatically (cash on delivery = 0, other methods = full amount), and the owner can type an advance instead. Invoices then show the advance and the **balance due**. Marking an order **Delivered** counts the balance as collected.
+- **Cancel / edit:** open an invoice → **Edit order** (the invoice number stays the same) or **Cancel this order** (removed from sales and reports, and can be restored).
+- **Sinhala / Tamil:** names and addresses in any language print correctly in PDFs. Non-English text is drawn by the browser and placed in the PDF as a sharp image, because the PDF library can't arrange Sinhala vowel signs itself.
 - VAT is off by default. Turn it on in `config.js` → `tax.enabled`.
-- PDFs use the built-in Helvetica font: English only. Sinhala or Tamil text needs a font file added to jsPDF.
 - "Reset demo" (sidebar or Branding page) reloads fresh sample orders. Sample data also refreshes itself each new day.

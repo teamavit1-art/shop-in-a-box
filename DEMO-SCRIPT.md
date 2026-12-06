@@ -16,13 +16,14 @@ Point at: **Today's sales** card (and the ▲ % vs yesterday), the **7-day chart
 Tap **New order**.
 > "A customer messages you on Instagram. You tap the items…"
 
-Tap 2 products → **Fill sample customer** (or type a name and number) → pick **Bank transfer**.
-> "…add their name and number, and press one button."
+Tap **Add** on the Kaftan → pick **M** and **Blue** → **Fill sample customer** (or type a name, even in Sinhala) → keep **Cash on delivery** and type **2000** in *Paid now*.
+> "…pick the size and colour, add their name, note the advance they paid, and press one button."
 
 Tap **Create order & invoice**.
 
 ### 0:45 · Invoice (25 sec)
-> "That's a proper invoice with your logo and invoice number, made automatically."
+> "That's a proper invoice with your logo and invoice number, made automatically. It shows the advance and exactly how much the courier must collect."
+*(If asked "what if they change the size?" → tap **Edit order**.)*
 
 Tap **Download PDF**, open it, and show it.
 Tap **Send on WhatsApp**.
@@ -47,6 +48,7 @@ Go back to **Home**. Everything is now in their name and colours.
 - *"Does it work on my phone?"* Yes. It installs from a link (Android: Install app; iPhone: Add to Home Screen).
 - *"What if I lose my phone?"* Your orders are saved online (Google Sheet), not just on the phone. You can even open the Sheet yourself.
 - *"Can my helper use it too?"* Yes, on their own phone, with the same orders.
-- *"Sinhala?"* The screens can be translated. Sinhala PDFs need an extra font, which I can add.
+- *"Sinhala?"* Customer names and addresses in Sinhala or Tamil already print correctly on invoices. The screens themselves can be translated too.
+- *"Customer cancelled?"* Open the invoice → **Cancel this order**. It drops out of your sales automatically.
 
 After the demo: **Branding → Reset to Lassana Threads**.

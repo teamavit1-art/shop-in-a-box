@@ -60,8 +60,19 @@ window.U = (function () {
     const tax = C.tax.enabled ? Math.round(taxable * C.tax.rate) : 0;
     const delivery = order.deliveryFee || 0;
     const itemCount = order.items.reduce((s, it) => s + it.qty, 0);
-    return { subtotal, discount, tax, delivery, total: taxable + tax + delivery, itemCount };
+    const total = taxable + tax + delivery;
+
+    // How much the customer has paid so far (advance or full). Older orders
+    // without a "paid" value: COD = nothing paid until delivered, others = fully paid.
+    let paid = order.paid;
+    if (paid == null) paid = order.paymentId === "cod" && order.status !== "delivered" ? 0 : total;
+    paid = Math.max(0, Math.min(paid, total));
+
+    return { subtotal, discount, tax, delivery, total, itemCount, paid, balance: total - paid };
   }
+
+  // "M / Blue" for an order line (empty for free-size items)
+  function variant(it) { return [it.size, it.colour].filter(Boolean).join(" / "); }
 
   function paymentLabel(id) { return (C.payments.find(p => p.id === id) || {}).label || id; }
   function deliveryLabel(id) { return (C.delivery.find(p => p.id === id) || {}).label || id; }
@@ -87,5 +98,5 @@ window.U = (function () {
   }
 
   return { money, compact, dayKey, fromDayKey, addDays, date, dateLong, time, weekday, relDay,
-           totals, paymentLabel, deliveryLabel, esc, initials, hexToRgb, mix };
+           totals, variant, paymentLabel, deliveryLabel, esc, initials, hexToRgb, mix };
 })();

@@ -1,6 +1,6 @@
 /* =====================================================================
    APP — screens, navigation and interactions.
-   Screens:  #/dashboard  #/new  #/orders  #/invoice/<id>  #/report  #/settings
+   Screens:  #/dashboard  #/new  #/edit/<id>  #/orders  #/invoice/<id>  #/report  #/settings
    ===================================================================== */
 
 (function () {
@@ -11,15 +11,22 @@
 
   // In-memory UI state (not saved)
   const state = {
-    cart: {},                 // productId -> qty
-    draft: freshDraft(),      // new-order form fields
+    cart: [],                 // order lines: { productId, sku, name, price, size, colour, qty }
+    picker: null,             // product id whose size/colour picker is open
+    pick: {},                 // { size, colour } chosen in the open picker
+    draft: freshDraft(),      // customer / delivery / payment fields
+    editingId: null,          // set when editing an existing order
     productQuery: "",
     orderQuery: "",
     orderFilter: "all",
     reportDay: U.dayKey(new Date())
   };
   function freshDraft() {
-    return { name: "", phone: "", city: "", channel: "Instagram", deliveryId: "colombo", paymentId: "cod", discount: 0, notes: "" };
+    // paid: null means "automatic" (COD = nothing paid yet, other methods = paid in full)
+    return { name: "", phone: "", city: "", channel: "Instagram", deliveryId: "colombo", paymentId: "cod", discount: 0, paid: null, notes: "" };
+  }
+  function resetOrderForm() {
+    state.cart = []; state.picker = null; state.pick = {}; state.draft = freshDraft(); state.editingId = null; state.productQuery = "";
   }
 
   const NAV = [
@@ -47,8 +54,7 @@
     root.setProperty("--accent-ink", inkFor(b.accent));
     $('meta[name="theme-color"]').setAttribute("content", b.accent);
     document.title = b.name + " · Shop in a Box";
-    const block = logoHTML(b) + '<div><div class="brand-name">' + U.esc(b.name) + '</div><div class="brand-tag">' + U.esc(b.tagline) + "</div></div>";
-    $("#brand-side").innerHTML = block;
+    $("#brand-side").innerHTML = logoHTML(b) + '<div><div class="brand-name">' + U.esc(b.name) + '</div><div class="brand-tag">' + U.esc(b.tagline) + "</div></div>";
     $("#brand-top").innerHTML = logoHTML(b) + '<div class="brand-name">' + U.esc(b.name) + "</div>";
   }
 
@@ -69,10 +75,10 @@
     const [path, query] = hash.split("?");
     const [name, id] = path.split("/");
     const params = new URLSearchParams(query || "");
-    const views = { dashboard: viewDashboard, new: viewNewOrder, orders: viewOrders, invoice: viewInvoice, report: viewReport, settings: viewSettings };
+    const views = { dashboard: viewDashboard, new: viewNew, edit: viewEdit, orders: viewOrders, invoice: viewInvoice, report: viewReport, settings: viewSettings };
     const fn = views[name] || viewDashboard;
 
-    renderNav(name === "invoice" ? "orders" : (views[name] ? name : "dashboard"));
+    renderNav(name === "invoice" || name === "edit" ? "orders" : (views[name] ? name : "dashboard"));
     await fn(id, params);
     viewEl.classList.remove("enter"); void viewEl.offsetWidth; viewEl.classList.add("enter");
     window.scrollTo({ top: 0 });
@@ -80,27 +86,31 @@
   }
 
   /* ------------------------------------------------------------------
-     NUMBERS — stats for a list of orders
+     NUMBERS — stats for a list of orders (cancelled orders don't count)
      ------------------------------------------------------------------ */
   function stats(list) {
-    let sales = 0, items = 0, cod = 0, toDispatch = 0;
-    const prod = {}, pay = {}, chan = {};
-    for (const o of list) {
+    const active = list.filter(o => o.status !== "cancelled");
+    let sales = 0, items = 0, toCollect = 0, toDispatch = 0;
+    const prod = {}, pay = {}, chan = {}, sizes = {};
+    for (const o of active) {
       const t = U.totals(o);
       sales += t.total; items += t.itemCount;
       for (const it of o.items) {
         const p = prod[it.productId] || (prod[it.productId] = { name: it.name, qty: 0, revenue: 0 });
         p.qty += it.qty; p.revenue += it.price * it.qty;
+        if (it.size) sizes[it.size] = (sizes[it.size] || 0) + it.qty;
       }
       const py = pay[o.paymentId] || (pay[o.paymentId] = { amount: 0, count: 0 });
       py.amount += t.total; py.count++;
       const ch = chan[o.channel] || (chan[o.channel] = { amount: 0, count: 0 });
       ch.amount += t.total; ch.count++;
-      if (o.paymentId === "cod") cod += t.total;
+      if (o.status !== "delivered") toCollect += t.balance;
       if (o.status === "pending") toDispatch++;
     }
     const best = Object.values(prod).sort((a, b) => b.qty - a.qty || b.revenue - a.revenue);
-    return { sales, count: list.length, items, avg: list.length ? sales / list.length : 0, best, pay, chan, cod, toDispatch };
+    const sizeList = Object.keys(sizes).map(s => ({ size: s, qty: sizes[s] })).sort((a, b) => b.qty - a.qty);
+    return { sales, count: active.length, items, avg: active.length ? sales / active.length : 0, best, pay, chan,
+             toCollect, toDispatch, sizes: sizeList, cancelled: list.length - active.length };
   }
   const onDay = (orders, key) => orders.filter(o => U.dayKey(o.createdAt) === key);
 
@@ -116,7 +126,7 @@
     return { list: prev, label: isToday ? "vs this time yesterday" : "vs previous day" };
   }
   function deltaHTML(now, before, label) {
-    if (!before) return '<span class="muted">First sales ' + (label.includes("yesterday") ? "today" : "") + "</span>";
+    if (!before) return '<span class="muted">First sales of the day</span>';
     const pct = Math.round(((now - before) / before) * 100);
     const up = pct >= 0;
     return '<span class="delta ' + (up ? "up" : "down") + '">' + (up ? "▲ " : "▼ ") + Math.abs(pct) + "%</span> " + label;
@@ -140,14 +150,17 @@
   const countMoney = n => '<span class="num" data-count="' + Math.round(n) + '" data-fmt="money">' + U.money(n) + "</span>";
   const countInt = n => '<span class="num" data-count="' + n + '">' + n + "</span>";
 
+  function itemLabel(it) { const v = U.variant(it); return it.name + (v ? " (" + v + ")" : ""); }
+
   function orderRow(o) {
     const t = U.totals(o);
-    const what = o.items.length === 1 ? o.items[0].name + (o.items[0].qty > 1 ? " ×" + o.items[0].qty : "") : t.itemCount + " items";
-    return '<li><a class="order-row" href="#/invoice/' + o.id + '">' +
+    const what = o.items.length === 1 ? itemLabel(o.items[0]) + (o.items[0].qty > 1 ? " ×" + o.items[0].qty : "") : t.itemCount + " items";
+    return '<li><a class="order-row' + (o.status === "cancelled" ? " is-cancelled" : "") + '" href="#/invoice/' + o.id + '">' +
       '<div class="avatar">' + U.esc(U.initials(o.customer.name)) + "</div>" +
       '<div class="order-main"><div class="order-name">' + U.esc(o.customer.name) + '</div><div class="order-meta">' +
       U.esc(o.invoiceNo) + " · " + U.esc(what) + " · " + U.time(o.createdAt) + "</div></div>" +
-      '<div class="order-right"><div class="order-amt num">' + U.money(t.total) + '</div><span class="badge ' + o.status + '">' + o.status + "</span></div></a></li>";
+      '<div class="order-right"><div class="order-amt num">' + U.money(t.total) + "</div>" +
+      '<span class="badge ' + o.status + '">' + o.status + "</span></div></a></li>";
   }
 
   function rankList(best, limit) {
@@ -169,7 +182,7 @@
     const prev = previousFor(orders, todayKey);
     const prevStats = stats(prev.list);
 
-    const open = orders.filter(o => o.status !== "delivered");
+    const open = orders.filter(o => o.status === "pending" || o.status === "dispatched");
     const pending = open.filter(o => o.status === "pending").length;
 
     // Last 7 days of sales for the chart
@@ -196,7 +209,7 @@
         '<div class="card kpi"><div class="kpi-label">' + Icon("receipt", 16) + 'Orders today</div><div class="kpi-value">' + countInt(today.count) +
         '</div><div class="kpi-foot">Avg. ' + U.money(today.avg) + " per order</div></div>" +
         '<div class="card kpi"><div class="kpi-label">' + Icon("bag", 16) + 'Items sold</div><div class="kpi-value">' + countInt(today.items) +
-        '</div><div class="kpi-foot">' + (today.best[0] ? "Top: " + U.esc(today.best[0].name) : "—") + "</div></div>" +
+        '</div><div class="kpi-foot">' + (today.sizes[0] ? "Top size: " + U.esc(today.sizes[0].size) : today.best[0] ? "Top: " + U.esc(today.best[0].name) : "—") + "</div></div>" +
         '<div class="card kpi"><div class="kpi-label">' + Icon("truck", 16) + 'To deliver</div><div class="kpi-value">' + countInt(open.length) +
         '</div><div class="kpi-foot">' + pending + " to pack · " + (open.length - pending) + " on the way</div></div>" +
       "</div>" +
@@ -215,28 +228,59 @@
   }
 
   /* ------------------------------------------------------------------
-     SCREEN: NEW ORDER
+     SCREEN: NEW ORDER  /  EDIT ORDER  (same form)
      ------------------------------------------------------------------ */
-  function cartItems() {
-    return C.products.filter(p => state.cart[p.id] > 0).map(p => ({ productId: p.id, sku: p.sku, name: p.name, price: p.price, qty: state.cart[p.id] }));
-  }
-  function draftOrder() {
-    const d = state.draft, del = C.delivery.find(x => x.id === d.deliveryId);
-    return {
-      customer: { name: d.name.trim(), phone: d.phone.trim(), city: d.city.trim() },
-      channel: d.channel, items: cartItems(), discount: Math.max(0, Number(d.discount) || 0),
-      deliveryId: d.deliveryId, deliveryFee: del ? del.fee : 0, paymentId: d.paymentId, notes: d.notes.trim()
-    };
+  const productById = id => C.products.find(p => p.id === id);
+  const hasOptions = p => !!((p.sizes && p.sizes.length) || (p.colours && p.colours.length));
+
+  function addLine(p, size, colour) {
+    const line = state.cart.find(l => l.productId === p.id && l.size === size && l.colour === colour);
+    if (line) line.qty++;
+    else state.cart.push({ productId: p.id, sku: p.sku, name: p.name, price: p.price, size, colour, qty: 1 });
   }
 
-  async function viewNewOrder() {
+  // Turn the form into an order object (and work out the "paid now" amount)
+  function draftOrder() {
+    const d = state.draft, del = C.delivery.find(x => x.id === d.deliveryId);
+    const o = {
+      customer: { name: d.name.trim(), phone: d.phone.trim(), city: d.city.trim() },
+      channel: d.channel, items: state.cart.map(l => Object.assign({}, l)), discount: Math.max(0, Number(d.discount) || 0),
+      deliveryId: d.deliveryId, deliveryFee: del ? del.fee : 0, paymentId: d.paymentId, notes: d.notes.trim()
+    };
+    const total = U.totals(Object.assign({}, o, { paid: 0 })).total;
+    const auto = d.paymentId === "cod" ? 0 : total;
+    o.paid = Math.min(total, d.paid == null ? auto : d.paid);
+    return o;
+  }
+
+  async function viewNew() {
+    if (state.editingId) resetOrderForm();
+    renderOrderForm(null);
+  }
+
+  async function viewEdit(id) {
+    const o = await Store.getOrder(id);
+    if (!o) { viewEl.innerHTML = '<div class="empty">Order not found. <a href="#/orders">Back to orders</a></div>'; return; }
+    if (state.editingId !== id) {
+      state.editingId = id;
+      state.cart = o.items.map(it => Object.assign({}, it));
+      state.picker = null; state.pick = {}; state.productQuery = "";
+      state.draft = { name: o.customer.name, phone: o.customer.phone, city: o.customer.city, channel: o.channel, deliveryId: o.deliveryId,
+                      paymentId: o.paymentId, discount: o.discount || 0, paid: U.totals(o).paid, notes: o.notes || "" };
+    }
+    renderOrderForm(o);
+  }
+
+  function renderOrderForm(editing) {
     const d = state.draft;
     const seg = (key, options) => '<div class="seg" data-seg="' + key + '">' + options.map(o =>
       '<button type="button" data-val="' + o.id + '" class="' + (d[key] === o.id ? "active" : "") + '">' + U.esc(o.label) + (o.sub ? "<small>" + o.sub + "</small>" : "") + "</button>").join("") + "</div>";
 
     viewEl.innerHTML =
-      '<div class="page-head"><div><h1>New order</h1><div class="sub">Pick items, add the customer, done. The invoice is made for you.</div></div>' +
-      '<div class="head-actions"><button class="btn btn-sm" data-action="quick-fill">' + Icon("refresh", 16) + "Fill sample customer</button></div></div>" +
+      (editing ? '<a class="back-link" href="#/invoice/' + editing.id + '">' + Icon("back", 16) + "Back to invoice</a>" : "") +
+      '<div class="page-head"><div><h1>' + (editing ? "Edit order " + U.esc(editing.invoiceNo) : "New order") + '</h1><div class="sub">' +
+      (editing ? "Change sizes, items or customer details. The invoice number stays the same." : "Pick items, add the customer, done. The invoice is made for you.") + "</div></div>" +
+      (editing ? "" : '<div class="head-actions"><button class="btn btn-sm" data-action="quick-fill">' + Icon("refresh", 16) + "Fill sample customer</button></div>") + "</div>" +
 
       '<div class="order-layout order-page"><div>' +
         '<div class="card card-pad"><div class="section-title"><span class="step-n">1</span>Products</div>' +
@@ -252,7 +296,8 @@
 
         '<div class="card card-pad"><div class="section-title"><span class="step-n">3</span>Delivery & payment</div><div class="form-grid">' +
           '<div class="field full"><label>Delivery</label>' + seg("deliveryId", C.delivery.map(x => ({ id: x.id, label: x.label.replace("Courier — ", ""), sub: x.fee ? U.money(x.fee) : "Free" }))) + "</div>" +
-          '<div class="field full"><label>Payment</label>' + seg("paymentId", C.payments) + "</div>" +
+          '<div class="field full"><label>Payment</label>' + seg("paymentId", C.payments) +
+          '<div class="field-hint">Customer paid only part now? Enter the advance in <b>Paid now</b> in the summary.</div></div>' +
           '<div class="field full"><label for="f-notes">Note on invoice (optional)</label><textarea class="input" id="f-notes" data-field="notes" placeholder="e.g. Gift wrap, deliver after 5pm">' + U.esc(d.notes) + "</textarea></div>" +
         "</div></div>" +
       "</div>" +
@@ -260,49 +305,77 @@
       '<div class="card summary"><div class="card-head"><h2>Order summary</h2><span class="hint" id="sum-count"></span></div>' +
         '<div class="sum-lines" id="sum-lines"></div>' +
         '<div class="sum-totals" id="sum-totals"></div>' +
-        '<div class="sum-foot"><button class="btn btn-primary btn-lg btn-block" data-action="create-order">' + Icon("receipt", 19) + "Create order & invoice</button></div>" +
+        '<div class="sum-foot"><button class="btn btn-primary btn-lg btn-block" data-action="save-order">' + Icon(editing ? "check" : "receipt", 19) +
+        (editing ? "Save changes" : "Create order & invoice") + "</button></div>" +
       "</div></div>" +
 
       '<div class="mobile-bar"><div><div class="mb-total num" id="mb-total"></div><div class="mb-sub" id="mb-sub"></div></div>' +
-      '<button class="btn btn-primary" data-action="create-order">' + Icon("receipt", 18) + "Create invoice</button></div>";
+      '<button class="btn btn-primary" data-action="save-order">' + Icon(editing ? "check" : "receipt", 18) + (editing ? "Save changes" : "Create invoice") + "</button></div>";
 
     renderProducts();
     renderSummary();
   }
 
+  function colourDot(name) {
+    const hex = (C.colourHex || {})[name] || "#c8c8d0";
+    return '<span class="cdot" style="background:' + hex + '"></span>';
+  }
+
   function renderProducts() {
     const q = state.productQuery.toLowerCase();
-    const list = C.products.filter(p => !q || (p.name + " " + p.sku + " " + p.category).toLowerCase().includes(q));
+    const list = C.products.filter(p => !q || (p.name + " " + p.sku + " " + p.category + " " + (p.colours || []).join(" ")).toLowerCase().includes(q));
     $("#products").innerHTML = list.length ? list.map(p => {
-      const qty = state.cart[p.id] || 0;
-      return '<div class="product' + (qty ? " in-cart" : "") + '">' +
-        '<div class="product-top"><div class="swatch">' + U.esc(p.sku.split("-")[0]) + '</div><div><div class="product-name">' + U.esc(p.name) +
-        '</div><div class="product-price num">' + U.money(p.price) + "</div></div></div>" +
-        (qty
-          ? '<div class="stepper"><button class="icon-btn" data-dec="' + p.id + '" aria-label="Remove one">' + Icon("minus", 16) + '</button><span class="qty">' + qty +
-            '</span><button class="icon-btn" data-inc="' + p.id + '" aria-label="Add one">' + Icon("plus", 16) + "</button></div>"
-          : '<button class="add-btn" data-inc="' + p.id + '">' + Icon("plus", 15) + "Add</button>") + "</div>";
+      const inCart = state.cart.filter(l => l.productId === p.id).reduce((s, l) => s + l.qty, 0);
+      const hint = p.sizes ? p.sizes.join(" · ") : p.colours ? p.colours.length + " colours" : "";
+      const open = state.picker === p.id;
+      let html = '<div class="product' + (inCart ? " in-cart" : "") + (open ? " picking" : "") + '">' +
+        '<div class="product-top"><div class="swatch">' + U.esc(p.sku.split("-")[0]) + '</div><div style="min-width:0"><div class="product-name">' + U.esc(p.name) +
+        '</div><div class="product-price num">' + U.money(p.price) + (hint ? ' <span class="p-hint">· ' + U.esc(hint) + "</span>" : "") +
+        (inCart ? ' <span class="in-count">' + inCart + " added</span>" : "") + "</div></div></div>" +
+        (open ? "" : '<button class="add-btn" data-add="' + p.id + '">' + Icon("plus", 15) + "Add</button>");
+      if (open) {
+        const s = state.pick;
+        const ready = (!p.sizes || s.size) && (!p.colours || s.colour);
+        html += '<div class="picker">' +
+          (p.sizes ? '<div class="pk-label">Size</div><div class="pk-chips">' + p.sizes.map(z =>
+            '<button class="chip chip-sm' + (s.size === z ? " active" : "") + '" data-pick-size="' + U.esc(z) + '">' + U.esc(z) + "</button>").join("") + "</div>" : "") +
+          (p.colours ? '<div class="pk-label">Colour</div><div class="pk-chips">' + p.colours.map(c =>
+            '<button class="chip chip-sm' + (s.colour === c ? " active" : "") + '" data-pick-colour="' + U.esc(c) + '">' + colourDot(c) + U.esc(c) + "</button>").join("") + "</div>" : "") +
+          '<div class="pk-actions"><button class="btn btn-sm" data-action="picker-close">Cancel</button>' +
+          '<button class="btn btn-sm btn-primary" data-action="picker-add"' + (ready ? "" : " disabled") + ">" + Icon("plus", 15) + "Add to order</button></div></div>";
+      }
+      return html + "</div>";
     }).join("") : '<div class="empty" style="grid-column:1/-1">No products match “' + U.esc(state.productQuery) + "”</div>";
   }
 
   function renderSummary() {
     const o = draftOrder(), t = U.totals(o);
     $("#sum-count").textContent = t.itemCount ? t.itemCount + (t.itemCount === 1 ? " item" : " items") : "";
-    $("#sum-lines").innerHTML = o.items.length
-      ? o.items.map(it => '<div class="sum-item"><span>' + U.esc(it.name) + " × " + it.qty + '</span><span class="num">' + U.money(it.price * it.qty) + "</span></div>").join("")
+    $("#sum-lines").innerHTML = state.cart.length
+      ? state.cart.map((l, i) => {
+          const v = U.variant(l);
+          return '<div class="sum-line"><div class="sl-main"><div class="sl-name">' + U.esc(l.name) + '</div><div class="sl-var">' +
+            (l.colour ? colourDot(l.colour) : "") + U.esc(v ? v + " · " : "") + U.money(l.price) + "</div></div>" +
+            '<div class="stepper"><button class="icon-btn" data-line-dec="' + i + '" aria-label="Remove one">' + Icon("minus", 15) + '</button><span class="qty">' + l.qty +
+            '</span><button class="icon-btn" data-line-inc="' + i + '" aria-label="Add one">' + Icon("plus", 15) + "</button></div></div>";
+        }).join("")
       : '<div class="sum-empty">No items yet — tap “Add” on a product.</div>';
-    const discountRow = '<div class="sum-row"><span>Discount</span><span class="inline-input">' + Icon("minus", 14) +
-      '<input class="input num" id="f-discount" inputmode="numeric" value="' + (state.draft.discount || "") + '" placeholder="0"></span></div>';
+
+    const amtInput = (id, val) => '<span class="inline-input"><input class="input num" id="' + id + '" inputmode="numeric" value="' + (val || "") + '" placeholder="0"></span>';
     $("#sum-totals").innerHTML =
-      '<div class="sum-row"><span>Subtotal</span><span class="num">' + U.money(t.subtotal) + "</span></div>" + discountRow +
+      '<div class="sum-row"><span>Subtotal</span><span class="num">' + U.money(t.subtotal) + "</span></div>" +
+      '<div class="sum-row"><span>Discount</span>' + amtInput("f-discount", state.draft.discount) + "</div>" +
       '<div class="sum-row"><span>Delivery</span><span class="num">' + (t.delivery ? U.money(t.delivery) : "Free") + "</span></div>" +
       (C.tax.enabled ? '<div class="sum-row"><span>' + C.tax.label + '</span><span class="num">' + U.money(t.tax) + "</span></div>" : "") +
-      '<div class="sum-row total"><span>Total</span><span class="num">' + U.money(t.total) + "</span></div>";
+      '<div class="sum-row total"><span>Total</span><span class="num">' + U.money(t.total) + "</span></div>" +
+      '<div class="sum-row paid-row"><span>Paid now</span>' + amtInput("f-paid", t.paid) + "</div>" +
+      (t.balance > 0 && t.itemCount ? '<div class="sum-row balance"><span>Balance due' + (o.paymentId === "cod" ? " on delivery" : "") +
+        '</span><span class="num">' + U.money(t.balance) + "</span></div>" : "");
     $("#mb-total").textContent = U.money(t.total);
-    $("#mb-sub").textContent = t.itemCount ? t.itemCount + (t.itemCount === 1 ? " item" : " items") + " · " + U.paymentLabel(state.draft.paymentId) : "No items yet";
+    $("#mb-sub").textContent = !t.itemCount ? "No items yet" : t.balance > 0 ? "Balance due " + U.money(t.balance) : "Paid in full · " + U.paymentLabel(o.paymentId);
   }
 
-  async function createOrder() {
+  async function saveOrder() {
     const o = draftOrder();
     const missing = [];
     if (!o.items.length) missing.push("at least one product");
@@ -311,9 +384,16 @@
     if (missing.length) { toast("Please add " + missing.join(", "), true); return; }
     if (!o.customer.city) o.customer.city = o.deliveryId === "pickup" ? "Store pickup" : "—";
 
-    const saved = await Store.addOrder(o);
-    state.cart = {}; state.draft = freshDraft(); state.productQuery = "";
-    location.hash = "#/invoice/" + saved.id + "?new=1";
+    if (state.editingId) {
+      const id = state.editingId;
+      await Store.updateOrder(id, o);
+      resetOrderForm();
+      location.hash = "#/invoice/" + id + "?saved=1";
+    } else {
+      const saved = await Store.addOrder(o);
+      resetOrderForm();
+      location.hash = "#/invoice/" + saved.id + "?new=1";
+    }
   }
 
   /* ------------------------------------------------------------------
@@ -333,9 +413,9 @@
     const orders = await Store.getOrders();
     const q = state.orderQuery.toLowerCase().trim();
     const searched = orders.filter(o => !q || [o.customer.name, o.customer.phone, o.customer.city, o.invoiceNo].join(" ").toLowerCase().includes(q));
-    const counts = { all: searched.length, pending: 0, dispatched: 0, delivered: 0 };
+    const counts = { all: searched.length, pending: 0, dispatched: 0, delivered: 0, cancelled: 0 };
     searched.forEach(o => counts[o.status]++);
-    $("#o-chips").innerHTML = ["all", "pending", "dispatched", "delivered"].map(f =>
+    $("#o-chips").innerHTML = ["all", "pending", "dispatched", "delivered", "cancelled"].filter(f => f !== "cancelled" || counts.cancelled).map(f =>
       '<button class="chip' + (state.orderFilter === f ? " active" : "") + '" data-filter="' + f + '">' + (f === "all" ? "All" : f[0].toUpperCase() + f.slice(1)) +
       '<span class="count">' + counts[f] + "</span></button>").join("");
 
@@ -361,13 +441,16 @@
      SCREEN: INVOICE
      ------------------------------------------------------------------ */
   function paymentStatus(o) {
-    if (o.paymentId === "cod" && o.status !== "delivered") return { text: "Due on delivery", paid: false };
-    return { text: "Paid", paid: true };
+    const t = U.totals(o);
+    if (o.status === "cancelled") return { text: "Cancelled", color: "var(--red)" };
+    if (t.balance <= 0) return { text: "Paid in full", color: "var(--green)" };
+    if (t.paid > 0) return { text: "Balance due " + U.money(t.balance), color: "var(--amber)" };
+    return { text: o.paymentId === "cod" ? "Due on delivery" : "Payment pending", color: "var(--amber)" };
   }
 
   function invoiceHTML(o, brand) {
     const t = U.totals(o), ps = paymentStatus(o);
-    return '<div class="paper">' +
+    return '<div class="paper">' + (o.status === "cancelled" ? '<div class="stamp">Cancelled</div>' : "") +
       '<div class="inv-top"><div class="inv-shop">' + logoHTML(brand) + '<div><div class="inv-shop-name">' + U.esc(brand.name) +
       '</div><div class="inv-shop-meta">' + U.esc(brand.address) + "<br>" + U.esc(brand.phone) + " · " + U.esc(brand.email) + "</div></div></div>" +
       '<div class="inv-title"><h2>INVOICE</h2><div class="num">' + U.esc(o.invoiceNo) + "</div></div></div>" +
@@ -375,12 +458,12 @@
       '<div class="inv-info">' +
         '<div><div class="lbl">Billed to</div><div class="val">' + U.esc(o.customer.name) + "<small>" + U.esc(o.customer.phone) + "</small><small>" + U.esc(o.customer.city) + "</small></div></div>" +
         '<div><div class="lbl">Date</div><div class="val">' + U.date(o.createdAt) + "<small>" + U.time(o.createdAt) + "</small></div></div>" +
-        '<div><div class="lbl">Payment</div><div class="val">' + U.esc(U.paymentLabel(o.paymentId)) + '<small style="color:' + (ps.paid ? "var(--green)" : "var(--amber)") + ';font-weight:600">' + ps.text + "</small></div></div>" +
+        '<div><div class="lbl">Payment</div><div class="val">' + U.esc(U.paymentLabel(o.paymentId)) + '<small style="color:' + ps.color + ';font-weight:600">' + ps.text + "</small></div></div>" +
       "</div>" +
 
       '<table class="inv-table"><thead><tr><th>Item</th><th class="r">Qty</th><th class="r">Price</th><th class="r">Amount</th></tr></thead><tbody>' +
-      o.items.map(it => "<tr><td>" + U.esc(it.name) + '<div class="sku">' + U.esc(it.sku) + '</div></td><td class="r num">' + it.qty +
-        '</td><td class="r num">' + U.money(it.price, true) + '</td><td class="r num">' + U.money(it.price * it.qty, true) + "</td></tr>").join("") +
+      o.items.map(it => "<tr><td>" + U.esc(it.name) + '<div class="sku">' + U.esc(it.sku) + (U.variant(it) ? ' · <b>' + U.esc(U.variant(it)) + "</b>" : "") +
+        '</div></td><td class="r num">' + it.qty + '</td><td class="r num">' + U.money(it.price, true) + '</td><td class="r num">' + U.money(it.price * it.qty, true) + "</td></tr>").join("") +
       "</tbody></table>" +
 
       '<div class="inv-totals">' +
@@ -389,6 +472,10 @@
         '<div class="sum-row"><span>Delivery</span><span class="num">' + U.money(t.delivery, true) + "</span></div>" +
         (C.tax.enabled ? '<div class="sum-row"><span>' + C.tax.label + " (" + Math.round(C.tax.rate * 100) + '%)</span><span class="num">' + U.money(t.tax, true) + "</span></div>" : "") +
         '<div class="grand"><span>Total</span><span class="num">' + U.money(t.total, true) + "</span></div>" +
+        (t.balance > 0 && o.status !== "cancelled"
+          ? (t.paid > 0 ? '<div class="sum-row" style="margin-top:8px"><span>Paid (advance)</span><span class="num">− ' + U.money(t.paid, true) + "</span></div>" : "") +
+            '<div class="sum-row balance-due"><span>Balance due' + (o.paymentId === "cod" ? " on delivery" : "") + '</span><span class="num">' + U.money(t.balance, true) + "</span></div>"
+          : "") +
       "</div>" +
       (o.notes ? '<div style="margin-top:18px;font-size:12.5px"><b>Note:</b> ' + U.esc(o.notes) + "</div>" : "") +
       '<div class="inv-foot"><div><div class="inv-thanks">Thank you for shopping with ' + U.esc(brand.name) + "!</div>Questions? WhatsApp us on " + U.esc(brand.phone) + "</div>" +
@@ -398,26 +485,39 @@
   async function viewInvoice(id, params) {
     const o = await Store.getOrder(id);
     if (!o) { viewEl.innerHTML = '<div class="empty">Order not found. <a href="#/orders">Back to orders</a></div>'; return; }
-    const brand = Store.getBrand();
+    const brand = Store.getBrand(), t = U.totals(o);
+    const cancelled = o.status === "cancelled";
     const steps = [["pending", "Order received"], ["dispatched", "Dispatched"], ["delivered", "Delivered"]];
     const idx = steps.findIndex(s => s[0] === o.status);
 
     viewEl.innerHTML =
       '<a class="back-link" href="#/orders">' + Icon("back", 16) + "All orders</a>" +
       (params.get("new") ? '<div class="success"><span class="tick">' + Icon("check", 18) + "</span>Order saved — invoice " + U.esc(o.invoiceNo) + " is ready to send.</div>" : "") +
+      (params.get("saved") ? '<div class="success"><span class="tick">' + Icon("check", 18) + "</span>Changes saved — the invoice is updated.</div>" : "") +
+      (cancelled ? '<div class="alert-red"><span>This order is cancelled. It isn\'t counted in your sales or reports.</span>' +
+        '<button class="btn btn-sm" data-action="restore-order" data-id="' + o.id + '">Restore order</button></div>' : "") +
       '<div class="page-head"><div><h1>Invoice ' + U.esc(o.invoiceNo) + '</h1><div class="sub">' + U.esc(o.customer.name) + " · " + U.relDay(o.createdAt) + ", " + U.time(o.createdAt) + "</div></div></div>" +
       '<div class="inv-actions">' +
         '<button class="btn btn-primary" data-action="inv-pdf" data-id="' + o.id + '">' + Icon("download", 18) + "Download PDF</button>" +
-        '<button class="btn btn-wa" data-action="inv-wa" data-id="' + o.id + '">' + Icon("whatsapp", 18) + "Send on WhatsApp</button>" +
+        (cancelled ? "" : '<button class="btn btn-wa" data-action="inv-wa" data-id="' + o.id + '">' + Icon("whatsapp", 18) + "Send on WhatsApp</button>" +
+          '<a class="btn" href="#/edit/' + o.id + '">' + Icon("receipt", 18) + "Edit order</a>") +
       "</div>" +
       '<div class="inv-layout">' + invoiceHTML(o, brand) +
         '<div class="card side-card">' +
-          '<div class="card-pad"><div class="section-title" style="margin-bottom:12px">Delivery status</div><div class="status-steps">' +
-          steps.map((s, i) => '<button class="status-step' + (i <= idx ? " done" : "") + '" data-status="' + s[0] + '" data-id="' + o.id + '"><span class="dot">' + Icon("check", 13) + "</span>" + s[1] + "</button>").join("") +
-          "</div></div>" +
+          (cancelled ? "" :
+            '<div class="card-pad"><div class="section-title" style="margin-bottom:12px">Delivery status</div><div class="status-steps">' +
+            steps.map((s, i) => '<button class="status-step' + (i <= idx ? " done" : "") + '" data-status="' + s[0] + '" data-id="' + o.id + '"><span class="dot">' + Icon("check", 13) + "</span>" + s[1] + "</button>").join("") +
+            "</div></div>") +
+          '<div class="card-pad"><div class="section-title" style="margin-bottom:8px">Payment</div>' +
+            '<div class="kv"><span>Total</span><span class="num">' + U.money(t.total) + "</span></div>" +
+            '<div class="kv"><span>Paid</span><span class="num">' + U.money(t.paid) + "</span></div>" +
+            '<div class="kv"><span>Balance</span><span class="num" style="font-weight:700;color:' + (t.balance > 0 ? "var(--amber)" : "var(--green)") + '">' + U.money(t.balance) + "</span></div>" +
+            (t.balance > 0 && !cancelled ? '<button class="btn btn-sm btn-block" style="margin-top:10px" data-action="mark-paid" data-id="' + o.id + '">' + Icon("check", 15) + "Mark balance as received</button>" : "") +
+          "</div>" +
           '<div class="card-pad"><div class="kv"><span>Came from</span><span>' + U.esc(o.channel) + '</span></div>' +
           '<div class="kv"><span>Delivery</span><span>' + U.esc(U.deliveryLabel(o.deliveryId).replace("Courier — ", "")) + "</span></div>" +
           '<div class="kv"><span>Payment</span><span>' + U.esc(U.paymentLabel(o.paymentId)) + "</span></div></div>" +
+          (cancelled ? "" : '<div class="card-pad"><button class="link-btn danger" data-action="cancel-order" data-id="' + o.id + '">Cancel this order</button></div>') +
         "</div>" +
       "</div>";
   }
@@ -428,8 +528,11 @@
     const text =
       "Hi " + first + ", thank you for your order from *" + brand.name + "*! 🛍️\n\n" +
       "🧾 Invoice: " + o.invoiceNo + "\n" +
-      o.items.map(it => "• " + it.name + " × " + it.qty).join("\n") + "\n" +
-      "💰 Total: *" + U.money(t.total) + "* (" + U.paymentLabel(o.paymentId) + ")\n\n" +
+      o.items.map(it => "• " + itemLabel(it) + " × " + it.qty).join("\n") + "\n" +
+      "💰 Total: *" + U.money(t.total) + "*\n" +
+      (t.balance > 0
+        ? (t.paid > 0 ? "✅ Advance received: " + U.money(t.paid) + "\n" : "") + "💵 Balance to pay" + (o.paymentId === "cod" ? " on delivery" : "") + ": *" + U.money(t.balance) + "*\n"
+        : "✅ Paid in full — thank you!\n") + "\n" +
       (o.deliveryId === "pickup" ? "Your order is ready for pickup." : "We'll dispatch your parcel within 1–2 working days. 🚚");
     await shareFile(PDF.invoice(o, brand), o.invoiceNo + ".pdf", text);
   }
@@ -439,9 +542,9 @@
      ------------------------------------------------------------------ */
   async function reportData(key) {
     const orders = await Store.getOrders();
-    const list = onDay(orders, key).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    const all = onDay(orders, key).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
     const prev = previousFor(orders, key);
-    return { key, list, s: stats(list), prev: stats(prev.list), prevLabel: prev.label };
+    return { key, list: all.filter(o => o.status !== "cancelled"), s: stats(all), prev: stats(prev.list), prevLabel: prev.label };
   }
 
   function reportText(r, brand) {
@@ -451,12 +554,14 @@
       "*" + brand.name + " — Daily Report*",
       U.dateLong(U.fromDayKey(r.key)), "",
       "💰 Total sales: *" + U.money(s.sales) + "*",
-      "🧾 Orders: " + s.count + " (" + s.items + " items)",
-      pct === null ? null : (pct >= 0 ? "📈 " : "📉 ") + (pct >= 0 ? "+" : "") + pct + "% " + r.prevLabel,
-      s.best[0] ? "🏆 Best seller: " + s.best[0].name + " × " + s.best[0].qty : null, "",
+      "🧾 Orders: " + s.count + " (" + s.items + " items)" + (s.cancelled ? ", " + s.cancelled + " cancelled" : ""),
+      pct === null ? null : (pct >= 0 ? "📈 +" : "📉 ") + pct + "% " + r.prevLabel,
+      s.best[0] ? "🏆 Best seller: " + s.best[0].name + " × " + s.best[0].qty : null,
+      s.sizes[0] ? "📏 Most popular size: " + s.sizes[0].size + " (" + s.sizes[0].qty + " sold)" : null, "",
       "*Payments*"
     ].concat(C.payments.filter(p => s.pay[p.id]).map(p => "• " + p.label + ": " + U.money(s.pay[p.id].amount)))
-     .concat(["", s.toDispatch ? "🚚 To pack & dispatch: " + s.toDispatch + " orders" : "✅ All orders dispatched"]);
+     .concat(["", s.toCollect ? "💵 Still to collect: " + U.money(s.toCollect) : null,
+              s.toDispatch ? "🚚 To pack & dispatch: " + s.toDispatch + " orders" : "✅ All orders dispatched"]);
     return lines.filter(l => l !== null).join("\n");
   }
 
@@ -466,6 +571,14 @@
     return '<div class="split-bars">' + entries.sort((a, b) => b.v.amount - a.v.amount).map((e, i) =>
       '<div class="split-row"><div class="top"><b>' + U.esc(e.label) + '</b><span class="num">' + U.money(e.v.amount) + ' <span class="muted">· ' + e.v.count + "</span></span></div>" +
       '<div class="track"><span style="width:' + Math.max(3, (e.v.amount / total) * 100) + "%;animation-delay:" + i * 0.08 + 's"></span></div></div>').join("") + "</div>";
+  }
+
+  function sizeBars(sizes) {
+    if (!sizes.length) return "";
+    const max = sizes[0].qty;
+    return '<div class="card-head" style="padding-top:2px"><h2>Sizes sold</h2></div><div class="size-bars">' + sizes.map((z, i) =>
+      '<div class="size-col"><div class="size-track"><span style="height:' + Math.max(6, (z.qty / max) * 100) + "%;animation-delay:" + i * 0.06 + 's"></span></div>' +
+      '<b class="num">' + z.qty + "</b><small>" + U.esc(z.size) + "</small></div>").join("") + "</div>";
   }
 
   async function viewReport() {
@@ -492,11 +605,11 @@
 
       '<div class="report-hero"><div class="eyebrow">' + U.esc(brand.name) + " · " + U.dateLong(day) + "</div>" +
         '<div class="big">' + countMoney(s.sales) + '</div><div class="sub">Total sales · ' + deltaHTML(s.sales, r.prev.sales, r.prevLabel) + "</div>" +
-        '<div class="mini"><div><b>' + countInt(s.count) + "</b><span>Orders</span></div><div><b>" + countInt(s.items) + "</b><span>Items sold</span></div>" +
-        "<div><b>" + U.money(s.avg) + "</b><span>Avg. order</span></div><div><b>" + U.money(s.cod) + "</b><span>Cash on delivery</span></div></div></div>" +
+        '<div class="mini"><div><b>' + countInt(s.count) + "</b><span>Orders" + (s.cancelled ? " (" + s.cancelled + " cancelled)" : "") + "</span></div><div><b>" + countInt(s.items) + "</b><span>Items sold</span></div>" +
+        "<div><b>" + U.money(s.avg) + "</b><span>Avg. order</span></div><div><b>" + U.money(s.toCollect) + "</b><span>Still to collect</span></div></div></div>" +
 
       '<div class="grid report-grid">' +
-        '<div class="card"><div class="card-head"><h2>Best sellers</h2><span class="hint">by quantity</span></div>' + rankList(s.best, 5) + "</div>" +
+        '<div class="card"><div class="card-head"><h2>Best sellers</h2><span class="hint">by quantity</span></div>' + rankList(s.best, 5) + sizeBars(s.sizes) + "</div>" +
         '<div class="card"><div class="card-head"><h2>How customers paid</h2></div>' + splitBars(s.pay, C.payments, s.sales) +
         '<div class="card-head" style="padding-top:4px"><h2>Where orders came from</h2></div>' + splitBars(s.chan, C.channels.map(c => ({ id: c, label: c })), s.sales) + "</div>" +
       "</div>" +
@@ -507,8 +620,12 @@
         '<div class="card"><div class="card-head"><h2>Orders</h2><span class="hint">' + s.count + " total</span></div>" +
         (s.toDispatch ? '<div class="note" style="margin-top:12px">' + Icon("truck", 18) + s.toDispatch + " order" + (s.toDispatch > 1 ? "s" : "") + " still to pack & dispatch</div>" : "") +
         '<div class="table-wrap"><table class="table"><thead><tr><th>Time</th><th>Customer</th><th>Payment</th><th class="r">Total</th></tr></thead><tbody>' +
-        r.list.map(o => '<tr class="click" data-href="#/invoice/' + o.id + '"><td class="muted">' + U.time(o.createdAt) + "</td><td>" + U.esc(o.customer.name) +
-          '</td><td class="muted">' + U.esc(U.paymentLabel(o.paymentId)) + '</td><td class="r num">' + U.money(U.totals(o).total) + "</td></tr>").join("") +
+        r.list.map(o => {
+          const t = U.totals(o);
+          return '<tr class="click" data-href="#/invoice/' + o.id + '"><td class="muted">' + U.time(o.createdAt) + "</td><td>" + U.esc(o.customer.name) +
+            '</td><td class="muted">' + U.esc(U.paymentLabel(o.paymentId)) + '</td><td class="r num">' + U.money(t.total) +
+            (t.balance > 0 && o.status !== "delivered" ? '<div class="due">' + U.money(t.balance) + " due</div>" : "") + "</td></tr>";
+        }).join("") +
         "</tbody></table></div></div>" +
       "</div>";
   }
@@ -621,36 +738,87 @@
   document.addEventListener("click", async e => {
     const t = e.target.closest("button, [data-href]");
     if (!t) return;
+    const ds = t.dataset;
 
-    if (t.dataset.href) { location.hash = t.dataset.href; return; }
-    if (t.dataset.inc) { state.cart[t.dataset.inc] = (state.cart[t.dataset.inc] || 0) + 1; renderProducts(); renderSummary(); return; }
-    if (t.dataset.dec) { state.cart[t.dataset.dec] = Math.max(0, (state.cart[t.dataset.dec] || 0) - 1); renderProducts(); renderSummary(); return; }
-    if (t.dataset.filter) { state.orderFilter = t.dataset.filter; renderOrderList(); return; }
-    if (t.dataset.color) { setBrand({ accent: t.dataset.color }, true); $$(".sw").forEach(s => s.classList.toggle("active", s === t)); return; }
-    if (t.dataset.status) {
-      await Store.updateOrder(t.dataset.id, { status: t.dataset.status });
-      toast("Marked as " + t.dataset.status);
-      viewInvoice(t.dataset.id, new URLSearchParams());
+    if (ds.href) { location.hash = ds.href; return; }
+
+    // --- product picking ---
+    if (ds.add) {
+      const p = productById(ds.add);
+      if (hasOptions(p)) {
+        state.picker = p.id;
+        state.pick = { size: null, colour: p.colours && p.colours.length === 1 ? p.colours[0] : null };
+      } else { addLine(p); renderSummary(); }
+      renderProducts();
+      return;
+    }
+    if (ds.pickSize != null) { state.pick.size = ds.pickSize; renderProducts(); return; }
+    if (ds.pickColour != null) { state.pick.colour = ds.pickColour; renderProducts(); return; }
+    if (ds.lineInc != null) { state.cart[+ds.lineInc].qty++; renderProducts(); renderSummary(); return; }
+    if (ds.lineDec != null) {
+      const l = state.cart[+ds.lineDec];
+      if (--l.qty <= 0) state.cart.splice(+ds.lineDec, 1);
+      renderProducts(); renderSummary(); return;
+    }
+
+    if (ds.filter) { state.orderFilter = ds.filter; renderOrderList(); return; }
+    if (ds.color) { setBrand({ accent: ds.color }, true); $$(".sw").forEach(s => s.classList.toggle("active", s === t)); return; }
+    if (ds.status) {
+      const o = await Store.getOrder(ds.id), tt = U.totals(o), patch = { status: ds.status };
+      // Delivered = the courier collected the balance
+      if (ds.status === "delivered" && tt.balance > 0) { patch.paid = tt.total; toast("Delivered · balance " + U.money(tt.balance) + " collected"); }
+      else toast("Marked as " + ds.status);
+      await Store.updateOrder(ds.id, patch);
+      viewInvoice(ds.id, new URLSearchParams());
       return;
     }
     const seg = t.closest("[data-seg]");
     if (seg) {
-      state.draft[seg.dataset.seg] = t.dataset.val;
+      state.draft[seg.dataset.seg] = ds.val;
       $$("button", seg).forEach(b => b.classList.toggle("active", b === t));
-      if (seg.dataset.seg === "channel" && t.dataset.val === "Walk-in") selectSeg("deliveryId", "pickup");
+      if (seg.dataset.seg === "paymentId") state.draft.paid = null; // back to automatic
+      if (seg.dataset.seg === "channel" && ds.val === "Walk-in") selectSeg("deliveryId", "pickup");
       renderSummary();
       return;
     }
 
-    switch (t.dataset.action) {
-      case "create-order": return createOrder();
+    switch (ds.action) {
+      case "picker-add": {
+        const p = productById(state.picker);
+        addLine(p, state.pick.size || undefined, state.pick.colour || undefined);
+        toast("Added " + p.name + (U.variant(state.pick) ? " · " + U.variant(state.pick) : ""));
+        state.picker = null; state.pick = {};
+        renderProducts(); renderSummary();
+        return;
+      }
+      case "picker-close": state.picker = null; state.pick = {}; return renderProducts();
+      case "save-order": return saveOrder();
       case "quick-fill": return quickFill();
       case "inv-pdf": {
-        const o = await Store.getOrder(t.dataset.id);
+        const o = await Store.getOrder(ds.id);
         PDF.invoice(o, Store.getBrand()).save(o.invoiceNo + ".pdf");
         return toast("Invoice " + o.invoiceNo + " downloaded");
       }
-      case "inv-wa": return shareInvoice(t.dataset.id);
+      case "inv-wa": return shareInvoice(ds.id);
+      case "mark-paid": {
+        const o = await Store.getOrder(ds.id);
+        await Store.updateOrder(ds.id, { paid: U.totals(o).total });
+        toast("Balance received · paid in full");
+        return viewInvoice(ds.id, new URLSearchParams());
+      }
+      case "cancel-order": {
+        if (!confirm("Cancel this order? It will be removed from your sales and reports. You can restore it later.")) return;
+        const o = await Store.getOrder(ds.id);
+        await Store.updateOrder(ds.id, { status: "cancelled", prevStatus: o.status });
+        toast("Order cancelled");
+        return viewInvoice(ds.id, new URLSearchParams());
+      }
+      case "restore-order": {
+        const o = await Store.getOrder(ds.id);
+        await Store.updateOrder(ds.id, { status: o.prevStatus || "pending" });
+        toast("Order restored");
+        return viewInvoice(ds.id, new URLSearchParams());
+      }
       case "rep-pdf": {
         const r = await reportData(state.reportDay);
         PDF.report(r, Store.getBrand()).save("Sales-report-" + r.key + ".pdf");
@@ -687,20 +855,26 @@
     $("#f-name").value = p[0]; $("#f-phone").value = p[1]; $("#f-city").value = p[2];
     $$(".input.invalid").forEach(i => i.classList.remove("invalid"));
     selectSeg("deliveryId", /Colombo|Dehiwala|Nugegoda/.test(p[2]) ? "colombo" : "outstation");
-    if (!cartItems().length) { state.cart.p03 = 1; state.cart.p07 = 1; renderProducts(); }
+    if (!state.cart.length) { addLine(productById("p03"), "M", "Blue"); addLine(productById("p07"), undefined, "Indigo"); renderProducts(); }
     renderSummary();
+  }
+
+  // Re-render the summary while typing an amount, keeping the cursor in place
+  function amountInput(t, key) {
+    const digits = t.value.replace(/[^\d]/g, "");
+    state.draft[key] = digits === "" ? (key === "paid" ? 0 : 0) : Number(digits);
+    const pos = t.selectionStart, id = t.id;
+    renderSummary();
+    const again = $("#" + id); again.focus();
+    try { again.setSelectionRange(pos, pos); } catch (e) {}
   }
 
   document.addEventListener("input", async e => {
     const t = e.target;
     if (t.id === "p-search") { state.productQuery = t.value; renderProducts(); return; }
     if (t.id === "o-search") { state.orderQuery = t.value; renderOrderList(); return; }
-    if (t.id === "f-discount") {
-      state.draft.discount = Number(t.value.replace(/[^\d]/g, "")) || 0;
-      const pos = t.selectionStart; renderSummary();
-      const again = $("#f-discount"); again.focus(); again.setSelectionRange(pos, pos);
-      return;
-    }
+    if (t.id === "f-discount") return amountInput(t, "discount");
+    if (t.id === "f-paid") return amountInput(t, "paid");
     if (t.dataset.field) { state.draft[t.dataset.field] = t.value; t.classList.remove("invalid"); return; }
     if (t.dataset.brand) {
       const patch = { [t.dataset.brand]: t.value };

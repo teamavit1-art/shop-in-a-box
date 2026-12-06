@@ -1,21 +1,80 @@
 /* =====================================================================
    PDF — draws the invoice and the daily report as real A4 PDFs
    using jsPDF (vendor/jspdf.umd.min.js). Units are millimetres.
+
+   Sinhala / Tamil / emoji: jsPDF's built-in font only has English letters,
+   and jsPDF can't arrange Sinhala vowel signs correctly. So any text with
+   other characters is drawn by the browser on a hidden canvas (which gets
+   Sinhala right) and placed in the PDF as a sharp image. See say().
    ===================================================================== */
 
 window.PDF = (function () {
   const C = window.SHOP_CONFIG;
   const W = 210, H = 297, M = 18;
   const DARK = [22, 22, 29], MUTED = [107, 107, 123], LINE = [228, 228, 236], SOFT = [246, 246, 249];
-  const GREEN = [21, 128, 61], AMBER = [180, 83, 9];
+  const GREEN = [21, 128, 61], AMBER = [180, 83, 9], RED = [185, 28, 28], AMBER_SOFT = [253, 243, 227];
+  const PT_TO_MM = 0.3528, PX_PER_MM = 12; // canvas text is drawn at ~300 dpi
 
-  // Built-in PDF fonts only know basic Latin characters, so swap the rest
-  function t(s) {
+  // Swap typographic characters for plain ones the PDF font knows
+  function norm(s) {
     return String(s == null ? "" : s)
       .replace(/[–—−]/g, "-").replace(/[‘’]/g, "'").replace(/[“”]/g, '"')
-      .replace(/…/g, "...").replace(/[^\x00-\xFF]/g, "");
+      .replace(/…/g, "...").replace(/[  ]/g, " ");
   }
-  const money = n => t(U.money(n, true));
+  const isPlain = s => !/[^\x00-\xFF]/.test(s);
+  const money = n => norm(U.money(n, true));
+
+  // Current font, so say() can draw canvas text in the same style
+  let cur = { style: "normal", size: 10, color: DARK };
+  function font(doc, style, size, color) {
+    cur = { style, size, color: color || DARK };
+    doc.setFont("helvetica", style); doc.setFontSize(size); doc.setTextColor.apply(doc, cur.color);
+  }
+
+  /* ---- Text that may contain Sinhala/Tamil ---- */
+  let ctx;
+  function canvasFont(px) {
+    return (cur.style === "bold" ? "700 " : "400 ") + px + 'px Arial, "Nirmala UI", "Iskoola Pota", "Noto Sans Sinhala", "Noto Sans Tamil", Latha, "Noto Sans", sans-serif';
+  }
+  function measureCanvas(text) {
+    ctx = ctx || document.createElement("canvas").getContext("2d");
+    const px = cur.size * PT_TO_MM * PX_PER_MM;
+    ctx.font = canvasFont(px);
+    return { px, width: ctx.measureText(text).width };
+  }
+  function truncate(text, maxMM, widthMM) {
+    if (!maxMM || widthMM(text) <= maxMM) return text;
+    const chars = Array.from(text);
+    while (chars.length > 1 && widthMM(chars.join("") + "...") > maxMM) chars.pop();
+    return chars.join("").trim() + "...";
+  }
+
+  // Write text at (x, y = baseline). opts: { align: "left"|"right"|"center", maxW: mm }
+  function say(doc, text, x, y, opts) {
+    opts = opts || {};
+    let s = norm(text);
+    if (!s) return;
+    if (isPlain(s)) {
+      s = truncate(s, opts.maxW, t => doc.getTextWidth(t));
+      doc.text(s, x, y, opts.align ? { align: opts.align } : undefined);
+      return;
+    }
+    s = truncate(s, opts.maxW, t => measureCanvas(t).width / PX_PER_MM);
+    const m = measureCanvas(s);
+    const asc = Math.ceil(m.px * 1.05), desc = Math.ceil(m.px * 0.5), pad = 4;
+    const cv = document.createElement("canvas");
+    cv.width = Math.ceil(m.width) + pad * 2; cv.height = asc + desc;
+    const c2 = cv.getContext("2d");
+    c2.font = canvasFont(m.px);
+    c2.fillStyle = "rgb(" + cur.color.join(",") + ")";
+    c2.textBaseline = "alphabetic";
+    c2.fillText(s, pad, asc);
+    const wMM = cv.width / PX_PER_MM, hMM = cv.height / PX_PER_MM, padMM = pad / PX_PER_MM;
+    let left = x - padMM;
+    if (opts.align === "right") left = x - wMM + padMM;
+    if (opts.align === "center") left = x - wMM / 2;
+    doc.addImage(cv.toDataURL("image/png"), "PNG", left, y - asc / PX_PER_MM, wMM, hMM, undefined, "FAST");
+  }
 
   function colours(brand) {
     const accent = U.hexToRgb(brand.accent);
@@ -28,21 +87,11 @@ window.PDF = (function () {
     doc.setLineHeightFactor(1.2);
     return doc;
   }
-  function font(doc, style, size, color) {
-    doc.setFont("helvetica", style); doc.setFontSize(size); doc.setTextColor.apply(doc, color || DARK);
-  }
 
-  // Right-aligned text with letter spacing (jsPDF's align:right ignores the spacing)
+  // Right-aligned fixed labels with letter spacing (jsPDF's align:right ignores spacing)
   function rightSpaced(doc, text, x, y, cs) {
     const w = doc.getTextWidth(text) + cs * (text.length - 1);
     doc.text(text, x - w, y, { charSpace: cs });
-  }
-  // Shorten text with "..." so it never runs into the next column
-  function fit(doc, text, maxW) {
-    text = t(text);
-    if (doc.getTextWidth(text) <= maxW) return text;
-    while (text.length > 1 && doc.getTextWidth(text + "...") > maxW) text = text.slice(0, -1);
-    return text.trim() + "...";
   }
 
   function drawLogo(doc, brand, x, y, size, col, onAccent) {
@@ -54,7 +103,7 @@ window.PDF = (function () {
     doc.setFillColor.apply(doc, bg);
     doc.roundedRect(x, y, size, size, size * 0.22, size * 0.22, "F");
     font(doc, "bold", size * 1.25, fg);
-    doc.text(t(U.initials(brand.name || "S")), x + size / 2, y + size / 2 + size * 0.16, { align: "center" });
+    say(doc, U.initials(brand.name || "S"), x + size / 2, y + size / 2 + size * 0.16, { align: "center" });
   }
 
   function pill(doc, text, x, y, color) { // right-aligned outline pill
@@ -68,22 +117,25 @@ window.PDF = (function () {
   /* ---------------------------- INVOICE ---------------------------- */
   function invoice(o, brand) {
     const doc = newDoc(), col = colours(brand), tot = U.totals(o);
-    const due = o.paymentId === "cod" && o.status !== "delivered";
+    const cancelled = o.status === "cancelled";
 
     doc.setFillColor.apply(doc, col.accent); doc.rect(0, 0, W, 4, "F");
 
     // Shop
     drawLogo(doc, brand, M, 15, 17, col);
-    font(doc, "bold", 15); doc.text(t(brand.name), M + 22, 21);
+    font(doc, "bold", 15); say(doc, brand.name, M + 22, 21, { maxW: 100 });
     font(doc, "normal", 8.5, MUTED);
-    doc.text(t(brand.tagline), M + 22, 25.5);
-    doc.text(t(brand.address), M + 22, 29.5);
-    doc.text(t(brand.phone + "  |  " + brand.email), M + 22, 33.5);
+    say(doc, brand.tagline, M + 22, 25.5, { maxW: 100 });
+    say(doc, brand.address, M + 22, 29.5, { maxW: 100 });
+    say(doc, brand.phone + "  |  " + brand.email, M + 22, 33.5, { maxW: 100 });
 
-    // Title
+    // Title + status
     font(doc, "bold", 22, col.accent); rightSpaced(doc, "INVOICE", W - M, 22, 1.2);
-    font(doc, "normal", 9.5, MUTED); doc.text(t(o.invoiceNo), W - M, 28, { align: "right" });
-    pill(doc, due ? "DUE ON DELIVERY" : "PAID", W - M, 35, due ? AMBER : GREEN);
+    font(doc, "normal", 9.5, MUTED); say(doc, o.invoiceNo, W - M, 28, { align: "right" });
+    if (cancelled) pill(doc, "CANCELLED", W - M, 35, RED);
+    else if (tot.balance <= 0) pill(doc, "PAID", W - M, 35, GREEN);
+    else if (tot.paid > 0) pill(doc, "BALANCE DUE", W - M, 35, AMBER);
+    else pill(doc, o.paymentId === "cod" ? "DUE ON DELIVERY" : "PAYMENT PENDING", W - M, 35, AMBER);
 
     // Info strip
     let y = 45;
@@ -96,9 +148,9 @@ window.PDF = (function () {
     cols.forEach((c, i) => {
       const x = M + 6 + i * 60;
       font(doc, "bold", 7, MUTED); doc.text(c[0], x, y + 7.5, { charSpace: 0.4 });
-      font(doc, "bold", 10); doc.text(t(c[1]), x, y + 13.5, { maxWidth: 54 });
+      font(doc, "bold", 10); say(doc, c[1], x, y + 13.5, { maxW: 54 });
       font(doc, "normal", 8.5, MUTED);
-      c[2].forEach((line, j) => doc.text(t(line), x, y + 18.5 + j * 4.2, { maxWidth: 54 }));
+      c[2].forEach((line, j) => say(doc, line, x, y + 18.5 + j * 4.2, { maxW: 54 }));
     });
 
     // Items table
@@ -113,8 +165,10 @@ window.PDF = (function () {
     y += 9;
     o.items.forEach(it => {
       if (y > 235) { doc.addPage(); y = 24; }
-      font(doc, "normal", 10); doc.text(fit(doc, it.name, 85), M, y);
-      font(doc, "normal", 7.5, MUTED); doc.text(t(it.sku), M, y + 4.3);
+      font(doc, "normal", 10); say(doc, it.name, M, y, { maxW: 85 });
+      const v = U.variant(it);
+      font(doc, "normal", 7.5, MUTED); say(doc, it.sku + (v ? "   " : ""), M, y + 4.3);
+      if (v) { const w = doc.getTextWidth(it.sku + "   "); font(doc, "bold", 7.5, DARK); say(doc, v, M + w, y + 4.3, { maxW: 80 }); }
       font(doc, "normal", 10);
       doc.text(String(it.qty), X_QTY, y, { align: "right" });
       doc.text(money(it.price), X_PRICE, y, { align: "right" });
@@ -137,19 +191,33 @@ window.PDF = (function () {
     doc.setFillColor.apply(doc, col.accent); doc.roundedRect(119, y - 2, W - M - 119, 12, 2.5, 2.5, "F");
     font(doc, "bold", 12, col.ink);
     doc.text("Total", 124, y + 5.8); doc.text(money(tot.total), W - M - 5, y + 5.8, { align: "right" });
-    y += 18;
+    y += 17;
+
+    // Advance + balance
+    if (tot.balance > 0 && !cancelled) {
+      if (tot.paid > 0) {
+        font(doc, "normal", 9.5, MUTED); doc.text("Paid (advance)", 124, y);
+        font(doc, "normal", 9.5); doc.text("- " + money(tot.paid), W - M, y, { align: "right" });
+        y += 4;
+      }
+      doc.setFillColor.apply(doc, AMBER_SOFT); doc.roundedRect(119, y - 1, W - M - 119, 10, 2.5, 2.5, "F");
+      font(doc, "bold", 10.5, AMBER);
+      doc.text(o.paymentId === "cod" ? "Balance on delivery" : "Balance due", 124, y + 5.3);
+      doc.text(money(tot.balance), W - M - 5, y + 5.3, { align: "right" });
+      y += 16;
+    } else y += 2;
 
     if (o.notes) {
       font(doc, "bold", 9); doc.text("Note:", M, y);
-      font(doc, "normal", 9, MUTED); doc.text(t(o.notes), M + 10, y, { maxWidth: 160 });
+      font(doc, "normal", 9, MUTED); say(doc, o.notes, M + 10, y, { maxW: 164 });
     }
 
     // Footer
     const fy = 268;
     doc.setDrawColor.apply(doc, LINE); doc.setLineWidth(0.3); doc.line(M, fy, W - M, fy);
-    font(doc, "bold", 10.5); doc.text(t("Thank you for shopping with " + brand.name + "!"), M, fy + 7);
-    font(doc, "normal", 8.5, MUTED); doc.text(t("Questions? WhatsApp us on " + brand.phone), M, fy + 12);
-    if (brand.poweredBy) { font(doc, "normal", 8, MUTED); doc.text(t(brand.poweredBy), W - M, fy + 12, { align: "right" }); }
+    font(doc, "bold", 10.5); say(doc, "Thank you for shopping with " + brand.name + "!", M, fy + 7, { maxW: 174 });
+    font(doc, "normal", 8.5, MUTED); say(doc, "Questions? WhatsApp us on " + brand.phone, M, fy + 12);
+    if (brand.poweredBy) { font(doc, "normal", 8, MUTED); say(doc, brand.poweredBy, W - M, fy + 12, { align: "right" }); }
     return doc;
   }
 
@@ -161,21 +229,21 @@ window.PDF = (function () {
     // Header band
     doc.setFillColor.apply(doc, col.accent); doc.rect(0, 0, W, 50, "F");
     drawLogo(doc, brand, M, 13, 14, col, true);
-    font(doc, "bold", 14, col.ink); doc.text(t(brand.name), M + 19, 19);
+    font(doc, "bold", 14, col.ink); say(doc, brand.name, M + 19, 19, { maxW: 90 });
     font(doc, "normal", 9, col.ink); doc.text("Daily Sales Report", M + 19, 24.5);
-    font(doc, "bold", 10.5, col.ink); doc.text(t(U.dateLong(day)), M, 40);
+    font(doc, "bold", 10.5, col.ink); doc.text(norm(U.dateLong(day)), M, 40);
 
     font(doc, "bold", 7.5, col.ink); rightSpaced(doc, "TOTAL SALES", W - M, 18, 0.6);
     font(doc, "bold", 24, col.ink); doc.text(money(s.sales), W - M, 30, { align: "right" });
     if (r.prev.sales) {
       const pct = Math.round(((s.sales - r.prev.sales) / r.prev.sales) * 100);
       font(doc, "normal", 9, col.ink);
-      doc.text(t((pct >= 0 ? "+" : "") + pct + "% " + r.prevLabel), W - M, 37, { align: "right" });
+      doc.text(norm((pct >= 0 ? "+" : "") + pct + "% " + r.prevLabel), W - M, 37, { align: "right" });
     }
 
     // KPI boxes
     let y = 58;
-    const kpis = [["ORDERS", String(s.count)], ["ITEMS SOLD", String(s.items)], ["AVG. ORDER", money(s.avg)], ["CASH ON DELIVERY", money(s.cod)]];
+    const kpis = [["ORDERS", String(s.count)], ["ITEMS SOLD", String(s.items)], ["AVG. ORDER", money(s.avg)], ["STILL TO COLLECT", money(s.toCollect)]];
     const gap = 4, bw = (W - 2 * M - gap * 3) / 4;
     kpis.forEach((k, i) => {
       const x = M + i * (bw + gap);
@@ -195,12 +263,18 @@ window.PDF = (function () {
     top.forEach((p, i) => {
       y += 7.5;
       font(doc, "bold", 9, MUTED); doc.text(String(i + 1), M, y);
-      font(doc, "normal", 9.5); doc.text(t(p.name), M + 7, y);
+      font(doc, "normal", 9.5); say(doc, p.name, M + 7, y, { maxW: 70 });
       doc.setFillColor.apply(doc, SOFT); doc.roundedRect(95, y - 2.6, 42, 2.8, 1.4, 1.4, "F");
       doc.setFillColor.apply(doc, col.accent); doc.roundedRect(95, y - 2.6, Math.max(3, 42 * p.qty / maxQ), 2.8, 1.4, 1.4, "F");
       font(doc, "bold", 9.5); doc.text(String(p.qty), 150, y, { align: "right" });
       font(doc, "normal", 9.5); doc.text(money(p.revenue), W - M, y, { align: "right" });
     });
+    if (s.sizes.length) {
+      y += 9;
+      font(doc, "bold", 8.5); doc.text("Sizes sold:", M, y);
+      font(doc, "normal", 8.5, MUTED);
+      say(doc, s.sizes.map(z => z.size + "  " + z.qty).join("     "), M + 18, y, { maxW: W - 2 * M - 18 });
+    }
 
     // Payments + channels side by side
     y += 15;
@@ -212,7 +286,7 @@ window.PDF = (function () {
       labels.filter(l => obj[l.id]).sort((a, b) => obj[b.id].amount - obj[a.id].amount).forEach(l => {
         const v = obj[l.id];
         yy += 8;
-        font(doc, "normal", 9); doc.text(t(l.label + "  (" + v.count + ")"), x, yy);
+        font(doc, "normal", 9); say(doc, l.label + "  (" + v.count + ")", x, yy);
         font(doc, "bold", 9); doc.text(money(v.amount), x + colW, yy, { align: "right" });
         doc.setFillColor.apply(doc, SOFT); doc.roundedRect(x, yy + 1.8, colW, 2.2, 1.1, 1.1, "F");
         doc.setFillColor.apply(doc, col.accent); doc.roundedRect(x, yy + 1.8, Math.max(2.2, colW * v.amount / (s.sales || 1)), 2.2, 1.1, 1.1, "F");
@@ -225,6 +299,7 @@ window.PDF = (function () {
 
     // Orders table
     font(doc, "bold", 11.5); doc.text("Orders (" + s.count + ")", M, y);
+    if (s.cancelled) { font(doc, "normal", 8.5, MUTED); doc.text(s.cancelled + " cancelled, not counted", M + 30, y); }
     if (s.toDispatch) { font(doc, "bold", 8.5, AMBER); doc.text(s.toDispatch + " still to pack & dispatch", W - M, y, { align: "right" }); }
     const X = { time: M, inv: M + 18, cust: M + 38, city: M + 82, pay: M + 116, total: W - M };
     function tableHead() {
@@ -239,18 +314,20 @@ window.PDF = (function () {
     r.list.forEach(o => {
       if (y > 272) { footer(); doc.addPage(); y = 16; tableHead(); }
       y += 6.5;
-      font(doc, "normal", 8.5, MUTED); doc.text(t(U.time(o.createdAt)), X.time, y);
-      font(doc, "normal", 8.5); doc.text(t(o.invoiceNo), X.inv, y);
-      doc.text(fit(doc, o.customer.name, 42), X.cust, y);
-      font(doc, "normal", 8.5, MUTED); doc.text(fit(doc, o.customer.city, 29), X.city, y);
-      doc.text(t(U.paymentLabel(o.paymentId)), X.pay, y);
-      font(doc, "bold", 8.5); doc.text(money(U.totals(o).total), X.total, y, { align: "right" });
+      const t = U.totals(o);
+      font(doc, "normal", 8.5, MUTED); doc.text(norm(U.time(o.createdAt)), X.time, y);
+      font(doc, "normal", 8.5); say(doc, o.invoiceNo, X.inv, y);
+      say(doc, o.customer.name, X.cust, y, { maxW: 42 });
+      font(doc, "normal", 8.5, MUTED); say(doc, o.customer.city, X.city, y, { maxW: 29 });
+      if (t.balance > 0 && o.status !== "delivered") { font(doc, "bold", 8.5, AMBER); doc.text(money(t.balance) + " due", X.pay, y); }
+      else say(doc, U.paymentLabel(o.paymentId), X.pay, y, { maxW: 32 });
+      font(doc, "bold", 8.5); doc.text(money(t.total), X.total, y, { align: "right" });
     });
 
     function footer() {
       font(doc, "normal", 7.5, MUTED);
-      doc.text(t("Generated " + U.date(new Date()) + ", " + U.time(new Date())), M, H - 8);
-      if (brand.poweredBy) doc.text(t(brand.poweredBy), W - M, H - 8, { align: "right" });
+      doc.text(norm("Generated " + U.date(new Date()) + ", " + U.time(new Date())), M, H - 8);
+      if (brand.poweredBy) say(doc, brand.poweredBy, W - M, H - 8, { align: "right" });
     }
     footer();
     return doc;
