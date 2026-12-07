@@ -1203,9 +1203,15 @@
         "</div>" +
         '<div style="display:flex;gap:10px;margin-top:22px;flex-wrap:wrap"><button class="btn" data-action="brand-reset">' + Icon("refresh", 16) + "Reset to " + U.esc(C.shop.name) + "</button>" +
         '<button class="btn" data-action="reset-demo">Reset demo orders</button></div>' +
+        '<div class="app-version" id="app-version"></div>' +
       "</div>" +
       '<div><div class="preview-phone" id="brand-preview"></div></div></div>';
     renderBrandPreview();
+    // Which version this phone has saved (the service worker's cache name, e.g. "sib-v5")
+    if (window.caches) caches.keys().then(keys => {
+      const v = keys.filter(k => k.indexOf("sib-") === 0).sort().pop(), el = $("#app-version");
+      if (v && el) el.textContent = "App version: " + v.replace("sib-", "");
+    }).catch(() => {});
   }
 
   function renderBrandPreview() {
@@ -1409,6 +1415,7 @@
       case "reset-demo":
         if (!confirm("Reset all demo orders? Any orders you added will be removed.")) return;
         await Store.resetDemo(); toast("Fresh demo data loaded"); return route();
+      case "app-update": location.reload(); return;
       case "install":
         if (installPrompt) { installPrompt.prompt(); installPrompt = null; $$("[data-action=install]").forEach(b => b.remove()); }
         return;
@@ -1499,8 +1506,30 @@
     $(".topbar").insertAdjacentHTML("beforeend", btn);
     $(".side-foot").insertAdjacentHTML("beforebegin", '<div style="padding:0 8px 12px">' + btn.replace("btn-sm", "btn-sm btn-block") + "</div>");
   });
+  /* Keep installed apps up to date. Phones usually RESUME the app instead of reloading it,
+     so check for a new version when it starts and every time it comes back on screen.
+     When a new version takes over, reload, unless the owner is in the middle of a form:
+     then show a bar and let them tap it when they're ready. */
   if ("serviceWorker" in navigator && location.protocol.startsWith("http")) {
-    navigator.serviceWorker.register("sw.js").catch(() => {});
+    let hadVersion = !!navigator.serviceWorker.controller, reloading = false;
+    navigator.serviceWorker.register("sw.js").then(reg => {
+      const check = () => { if (navigator.onLine !== false) reg.update().catch(() => {}); };
+      document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") check(); });
+      setInterval(check, 30 * 60 * 1000);
+    }).catch(() => {});
+    navigator.serviceWorker.addEventListener("controllerchange", () => {
+      if (!hadVersion) { hadVersion = true; return; } // first install: nothing to update
+      if (reloading) return;
+      const busy = state.cart.length || state.pd || state.rs;
+      if (busy) return showUpdateBar();
+      reloading = true;
+      location.reload();
+    });
+  }
+  function showUpdateBar() {
+    if ($(".update-bar")) return;
+    document.body.insertAdjacentHTML("beforeend",
+      '<button class="update-bar" data-action="app-update">' + Icon("refresh", 17) + "New version ready · Tap to update</button>");
   }
 
   /* ------------------------------------------------------------------

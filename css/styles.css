@@ -536,6 +536,15 @@ a.h-row { cursor: pointer; }
 .pp-mini-inv::before { content: ""; position: absolute; inset: 0 0 auto 0; height: 4px; background: var(--accent); }
 .pp-line { height: 7px; border-radius: 99px; background: var(--bg); margin-top: 7px; }
 
+/* ---------- App update ---------- */
+.update-bar {
+  position: fixed; left: 12px; right: 12px; top: 16px; margin: 0 auto; z-index: 60; /* centred without transform (the animation uses it) */
+  display: flex; align-items: center; gap: 10px; padding: 11px 18px; border: 0; border-radius: 99px;
+  background: var(--accent); color: var(--accent-ink); font-weight: 600; font-size: 14px; box-shadow: var(--shadow-lg);
+  animation: toastIn .35s var(--ease) both; width: max-content; max-width: calc(100% - 24px); text-align: left;
+}
+.app-version { margin-top: 18px; font-size: 12px; color: var(--faint); }
+
 /* ---------- Toasts ---------- */
 .toast-wrap { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); display: flex; flex-direction: column; gap: 8px; z-index: 50; pointer-events: none; align-items: center; }
 .toast {
