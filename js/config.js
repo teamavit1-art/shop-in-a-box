@@ -40,31 +40,36 @@ window.SHOP_CONFIG = {
   // VAT is off for most small sellers. Set enabled: true to add a VAT line.
   tax: { enabled: false, label: "VAT", rate: 0.18 },
 
+  // Inventory: a size/colour counts as "running low" at this many or fewer.
+  // (Each product can have its own limit, set on its Products page.)
+  inventory: { lowStock: 3 },
+
   // sizes / colours are optional. Leave them out for "free size" items.
+  // cost = what the shop pays for one (for profit and stock value). Optional.
   products: [
-    { id: "p01", sku: "BTK-SAR", name: "Batik Sarong (Men's)",        price: 3450,  category: "Men",
+    { id: "p01", sku: "BTK-SAR", name: "Batik Sarong (Men's)",        price: 3450, cost: 1900,  category: "Men",
       colours: ["Indigo", "Maroon", "Green"] },
-    { id: "p02", sku: "HLM-SAR", name: "Handloom Cotton Saree",       price: 8900,  category: "Women",
+    { id: "p02", sku: "HLM-SAR", name: "Handloom Cotton Saree",       price: 8900, cost: 5200,  category: "Women",
       colours: ["Red", "Mustard", "Green", "Blue"] },
-    { id: "p03", sku: "BTK-KFT", name: "Batik Kaftan Dress",          price: 5250,  category: "Women",
+    { id: "p03", sku: "BTK-KFT", name: "Batik Kaftan Dress",          price: 5250, cost: 2800,  category: "Women",
       sizes: ["S", "M", "L", "XL"], colours: ["Blue", "Maroon", "Mustard"] },
-    { id: "p04", sku: "OSR-SET", name: "Osariya Set (Kandyan)",       price: 12500, category: "Women",
+    { id: "p04", sku: "OSR-SET", name: "Osariya Set (Kandyan)",       price: 12500, cost: 7400, category: "Women",
       colours: ["Cream", "Gold", "Maroon"] },
-    { id: "p05", sku: "BTK-SHT", name: "Batik Shirt, Short Sleeve",   price: 4200,  category: "Men",
+    { id: "p05", sku: "BTK-SHT", name: "Batik Shirt, Short Sleeve",   price: 4200, cost: 2300,  category: "Men",
       sizes: ["S", "M", "L", "XL", "XXL"], colours: ["Blue", "Green", "Black"] },
-    { id: "p06", sku: "HLM-SRG", name: "Handloom Sarong",             price: 2950,  category: "Men",
+    { id: "p06", sku: "HLM-SRG", name: "Handloom Sarong",             price: 2950, cost: 1650,  category: "Men",
       colours: ["White", "Blue", "Maroon"] },
-    { id: "p07", sku: "BTK-SCF", name: "Batik Silk Scarf",            price: 1850,  category: "Accessories",
+    { id: "p07", sku: "BTK-SCF", name: "Batik Silk Scarf",            price: 1850, cost: 900,  category: "Accessories",
       colours: ["Indigo", "Red", "Mustard", "Green"] },
-    { id: "p08", sku: "KID-FRK", name: "Kids' Batik Frock",           price: 2750,  category: "Kids",
+    { id: "p08", sku: "KID-FRK", name: "Kids' Batik Frock",           price: 2750, cost: 1450,  category: "Kids",
       sizes: ["2-3Y", "4-5Y", "6-7Y", "8-9Y"], colours: ["Pink", "Blue", "Yellow"] },
-    { id: "p09", sku: "LIN-KRT", name: "Linen Kurta Top",             price: 3900,  category: "Women",
+    { id: "p09", sku: "LIN-KRT", name: "Linen Kurta Top",             price: 3900, cost: 2100,  category: "Women",
       sizes: ["S", "M", "L", "XL"], colours: ["White", "Beige", "Green"] },
-    { id: "p10", sku: "HLM-TOT", name: "Handloom Tote Bag",           price: 2400,  category: "Accessories",
+    { id: "p10", sku: "HLM-TOT", name: "Handloom Tote Bag",           price: 2400, cost: 1200,  category: "Accessories",
       colours: ["Blue", "Red"] },
-    { id: "p11", sku: "BTK-CSN", name: "Batik Cushion Covers (pair)", price: 2200,  category: "Home",
+    { id: "p11", sku: "BTK-CSN", name: "Batik Cushion Covers (pair)", price: 2200, cost: 1100,  category: "Home",
       colours: ["Indigo", "Maroon"] },
-    { id: "p12", sku: "BRL-BLS", name: "Beeralu Lace Blouse",         price: 4750,  category: "Women",
+    { id: "p12", sku: "BRL-BLS", name: "Beeralu Lace Blouse",         price: 4750, cost: 2600,  category: "Women",
       sizes: ["S", "M", "L", "XL"], colours: ["White", "Cream", "Black"] }
   ],
 

@@ -1,6 +1,6 @@
 /* Service worker: saves the app's files on the phone so it opens instantly,
    even with weak or no signal. Bump VERSION whenever you change any file. */
-const VERSION = "sib-v3";
+const VERSION = "sib-v4";
 const FILES = [
   "./", "./index.html", "./manifest.json", "./css/styles.css",
   "./vendor/jspdf.umd.min.js", "./js/config.js", "./js/utils.js", "./js/sample-data.js",

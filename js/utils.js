@@ -74,6 +74,28 @@ window.U = (function () {
   // "M / Blue" for an order line (empty for free-size items)
   function variant(it) { return [it.size, it.colour].filter(Boolean).join(" / "); }
 
+  /* ---- Stock helpers ----
+     Stock is counted for every size + colour of a product. Each one has a key:
+     "M|Blue", "M|" (sizes only), "|Blue" (colours only) or "|" (free size, one design). */
+  function stockKey(size, colour) { return (size || "") + "|" + (colour || ""); }
+  function keyParts(key) {
+    const [size, colour] = String(key).split("|");
+    return { size: size || undefined, colour: colour || undefined };
+  }
+  // Every size/colour combination of a product: [{ key, size, colour }]
+  function variants(p) {
+    const sizes = p.sizes && p.sizes.length ? p.sizes : [""];
+    const colours = p.colours && p.colours.length ? p.colours : [""];
+    const out = [];
+    sizes.forEach(s => colours.forEach(c => out.push({ key: stockKey(s, c), size: s || undefined, colour: c || undefined })));
+    return out;
+  }
+  // "Running low" limit: the product's own, or the shop default from config.js
+  function lowLimit(p) {
+    return p.lowAt != null ? p.lowAt : ((C.inventory && C.inventory.lowStock) != null ? C.inventory.lowStock : 3);
+  }
+  function stockLevel(qty, limit) { return qty <= 0 ? "out" : qty <= limit ? "low" : "ok"; }
+
   function paymentLabel(id) { return (C.payments.find(p => p.id === id) || {}).label || id; }
   function deliveryLabel(id) { return (C.delivery.find(p => p.id === id) || {}).label || id; }
 
@@ -98,5 +120,5 @@ window.U = (function () {
   }
 
   return { money, compact, dayKey, fromDayKey, addDays, date, dateLong, time, weekday, relDay,
-           totals, variant, paymentLabel, deliveryLabel, esc, initials, hexToRgb, mix };
+           totals, variant, stockKey, keyParts, variants, lowLimit, stockLevel, paymentLabel, deliveryLabel, esc, initials, hexToRgb, mix };
 })();

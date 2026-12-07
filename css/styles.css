@@ -453,6 +453,63 @@ textarea.input { height: auto; min-height: 70px; padding: 10px 13px; resize: ver
 .table tr.click:hover td { background: var(--bg); }
 .wa-preview { margin: 0 22px 20px; padding: 14px 16px; background: #e7f7ee; border-radius: 12px 12px 12px 4px; font-size: 13.5px; white-space: pre-wrap; line-height: 1.55; color: #1b3a29; font-family: var(--font); }
 
+/* ---------- Inventory ---------- */
+.vgrid-wrap { overflow-x: auto; overflow-y: hidden; }
+.vgrid { border-collapse: separate; border-spacing: 6px; margin: -6px 0 0 -6px; }
+.vgrid th { font-size: 12px; font-weight: 600; color: var(--muted); text-align: center; white-space: nowrap; padding: 0 2px; }
+.vgrid th .cdot { margin-right: 4px; }
+.vgrid th.rh { text-align: left; padding-right: 8px; color: var(--text); }
+.vgrid td { text-align: center; vertical-align: top; }
+.vg-in { width: 66px; height: 40px; text-align: center; padding: 0 6px; }
+.vgrid-single .vg-in { width: 110px; }
+.stock-total { font-size: 13px; color: var(--muted); margin-top: 10px; font-weight: 600; }
+.low-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 14px; font-size: 13.5px; color: var(--muted); }
+.low-row label { font-weight: 500 !important; font-size: 13.5px !important; }
+.low-row .input { width: 64px; height: 36px; text-align: center; padding: 0 6px; }
+.field-hint.warn { color: var(--red); font-weight: 600; }
+
+.vq { display: inline-grid; place-items: center; min-width: 46px; height: 34px; padding: 0 8px; border-radius: 8px; background: var(--surface); border: 1px solid var(--line); font-weight: 650; font-size: 14px; font-variant-numeric: tabular-nums; }
+.vq.low { background: var(--amber-soft); border-color: transparent; color: var(--amber); }
+.vq.out { background: #fdecec; border-color: transparent; color: var(--red); }
+.vgrid-single .vq { min-width: 70px; }
+
+.inv-row { width: 100%; border: 0; background: none; text-align: left; font: inherit; color: inherit; }
+.inv-row.open { background: var(--bg); border-radius: 11px 11px 0 0; }
+.inv-row .order-amt small { font-size: 12px; font-weight: 500; }
+.inv-watch { font-size: 12.5px; color: var(--amber); font-weight: 550; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.inv-flags { display: flex; gap: 4px; justify-content: flex-end; flex-wrap: wrap; }
+.inv-flags .badge { text-transform: none; }
+.badge.low { color: var(--amber); background: var(--amber-soft); }
+.badge.out { color: var(--red); background: #fdecec; }
+.badge.ok { color: var(--green); background: var(--green-soft); }
+.inv-detail { margin: 0 0 8px; padding: 14px 16px 16px; background: var(--bg); border-radius: 0 0 11px 11px; animation: rise .25s var(--ease) both; }
+.inv-detail-actions { display: flex; gap: 8px; margin-top: 16px; flex-wrap: wrap; }
+
+/* Stock on the New order screen */
+.stock-tag { display: inline-block; font-size: 11.5px; font-weight: 650; color: var(--muted); background: var(--bg); padding: 0 7px; border-radius: 99px; margin-top: 3px; }
+.stock-tag.low { color: var(--amber); background: var(--amber-soft); }
+.stock-tag.out { color: var(--red); background: #fdecec; }
+.product.sold-out .product-name, .product.sold-out .product-price { opacity: .6; }
+.chip .ck { font-size: 11px; font-weight: 700; color: var(--muted); background: var(--bg); border-radius: 99px; padding: 0 6px; min-width: 18px; text-align: center; }
+.chip .ck.low { color: var(--amber); background: var(--amber-soft); }
+.chip .ck.out { color: var(--red); background: #fdecec; }
+.chip.active .ck { background: rgba(255,255,255,.2); color: #fff; }
+.chip-out:not(.active) { color: var(--faint); border-style: dashed; }
+.pk-warn { display: flex; align-items: flex-start; gap: 8px; padding: 9px 11px; margin: 0 0 10px; border-radius: 9px; background: var(--amber-soft); color: var(--amber); font-size: 12.5px; font-weight: 550; }
+.sl-warn { color: var(--amber); font-weight: 600; }
+
+/* Stock history */
+.h-row { cursor: default; }
+a.h-row { cursor: pointer; }
+.h-sign { width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; font-size: 13px; font-variant-numeric: tabular-nums; }
+.h-sign.in { color: var(--green); background: var(--green-soft); }
+.h-sign.out { color: var(--red); background: #fdecec; }
+.h-after { font-size: 11.5px; color: var(--muted); }
+
+.rs-fill { margin: 0 0 16px; max-width: 420px; }
+.rs-cell { display: flex; flex-direction: column; align-items: center; gap: 3px; }
+.rs-cell small { font-size: 11.5px; color: var(--muted); }
+
 /* ---------- Branding ---------- */
 .brand-layout { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; align-items: start; }
 .swatches { display: flex; gap: 10px; flex-wrap: wrap; }

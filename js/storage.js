@@ -57,21 +57,53 @@ window.Store = (function () {
       id: "o" + Date.now().toString(36),
       invoiceNo: getBrand().invoicePrefix + "-" + meta.nextInvoice,
       createdAt: new Date().toISOString(),
-      status: order.deliveryId === "pickup" ? "delivered" : "pending"
+      status: order.deliveryId === "pickup" ? "delivered" : "pending",
+      stockTaken: true // this order's items come out of stock (see syncOrderStock)
     });
     orders.push(saved);
     meta.nextInvoice++;
     write(KEY_ORDERS, orders);
     write(KEY_META, meta);
+    syncOrderStock(null, saved);
     return saved;
   }
 
+  // Any change to an order (edit, cancel, restore) also fixes the stock it takes
   async function updateOrder(id, patch) {
     const orders = read(KEY_ORDERS, []);
     const o = orders.find(x => x.id === id);
-    if (o) Object.assign(o, patch);
+    if (!o) return null;
+    const before = JSON.parse(JSON.stringify(o));
+    Object.assign(o, patch);
     write(KEY_ORDERS, orders);
+    syncOrderStock(before, o);
     return o;
+  }
+
+  /* What an order has taken out of stock, by product + size/colour.
+     Cancelled orders take nothing. Orders without stockTaken (the demo's sample
+     orders) never touched stock, so they are left out. */
+  function takenBy(o) {
+    const out = {};
+    if (!o || !o.stockTaken || o.status === "cancelled") return out;
+    o.items.forEach(it => {
+      const key = U.stockKey(it.size, it.colour), id = it.productId + "::" + key;
+      (out[id] = out[id] || { productId: it.productId, name: it.name, key, qty: 0 }).qty += it.qty;
+    });
+    return out;
+  }
+  // Compare an order before/after a change and move only the difference in or out of stock
+  function syncOrderStock(before, after) {
+    const was = takenBy(before), now = takenBy(after);
+    const changes = Array.from(new Set(Object.keys(was).concat(Object.keys(now)))).map(id => {
+      const x = now[id] || was[id];
+      return { productId: x.productId, name: x.name, key: x.key, change: (was[id] ? was[id].qty : 0) - (now[id] ? now[id].qty : 0) };
+    }).filter(c => c.change);
+    if (!changes.length) return;
+    const reason = !before ? "sale"
+      : after.status === "cancelled" && before.status !== "cancelled" ? "cancel"
+      : before.status === "cancelled" && after.status !== "cancelled" ? "restore" : "edit";
+    changeStock(changes, reason, { orderId: after.id, invoiceNo: after.invoiceNo });
   }
 
   // Branding: config.js gives defaults, the Branding screen can override them
@@ -94,7 +126,11 @@ window.Store = (function () {
   const KEY_PRODUCTS = "sib.products";
   function getProducts() {
     const saved = read(KEY_PRODUCTS, null);
-    return (saved || SHOP_CONFIG.products).map(p => Object.assign({ active: true }, p));
+    // Products saved before cost prices existed pick up the cost from config.js
+    const base = {};
+    SHOP_CONFIG.products.forEach(p => { base[p.id] = p; });
+    return (saved || SHOP_CONFIG.products).map(p => Object.assign({ active: true }, p,
+      p.cost == null && base[p.id] && base[p.id].cost != null ? { cost: base[p.id].cost } : {}));
   }
   function saveProduct(p) {
     const list = getProducts();
@@ -106,11 +142,69 @@ window.Store = (function () {
   function deleteProduct(id) {
     write(KEY_PRODUCTS, getProducts().filter(p => p.id !== id));
   }
+  // Going back to the sample products also brings back the sample stock
   function resetProducts() {
-    try { localStorage.removeItem(KEY_PRODUCTS); } catch (e) {}
-    delete mem[KEY_PRODUCTS];
+    [KEY_PRODUCTS, KEY_STOCK, KEY_STOCKLOG].forEach(k => {
+      try { localStorage.removeItem(k); } catch (e) {}
+      delete mem[k];
+    });
+  }
+
+  /* ------------------------------------------------------------------
+     STOCK (inventory): how many of each size/colour the shop has.
+       sib.stock    = { productId: { "M|Blue": 4, "|Red": 2, "|": 10 } }   (keys: see U.stockKey)
+       sib.stocklog = every change, oldest first:
+                      { id, at, productId, name, key, change, after, reason, note, orderId, invoiceNo }
+       reason: "opening" | "restock" | "adjust"            (set by the owner)
+               "sale" | "edit" | "cancel" | "restore"       (made by orders, see syncOrderStock)
+     Kept synchronous like getProducts, because screens read it while drawing.
+     Deleting a product keeps its stock and history.
+     ------------------------------------------------------------------ */
+  const KEY_STOCK = "sib.stock", KEY_STOCKLOG = "sib.stocklog", LOG_MAX = 3000;
+
+  function ensureStock() {
+    if (read(KEY_STOCK, null)) return;
+    const s = SampleData.stock(getProducts());
+    write(KEY_STOCK, s.stock);
+    write(KEY_STOCKLOG, s.log);
+  }
+  function getStock() { ensureStock(); return read(KEY_STOCK, {}); }
+  function getProductStock(id) { return Object.assign({}, getStock()[id] || {}); }
+
+  // Add or remove stock and log it. changes: [{ productId, name, key, change }]
+  function changeStock(changes, reason, extra) {
+    ensureStock();
+    const stock = read(KEY_STOCK, {}), log = read(KEY_STOCKLOG, []);
+    const at = new Date().toISOString(), stamp = Date.now().toString(36);
+    changes.forEach((c, i) => {
+      if (!c.change) return;
+      const ps = stock[c.productId] || (stock[c.productId] = {});
+      ps[c.key] = (ps[c.key] || 0) + c.change;
+      log.push(Object.assign({ id: "s" + stamp + i, at, productId: c.productId, name: c.name, key: c.key,
+                               change: c.change, after: ps[c.key], reason }, extra || {}));
+    });
+    if (log.length > LOG_MAX) log.splice(0, log.length - LOG_MAX);
+    write(KEY_STOCK, stock);
+    write(KEY_STOCKLOG, log);
+  }
+
+  // Set a product's counts outright (product editor). Sizes/colours missing from `counts` are removed.
+  function setProductStock(p, counts, reason, note) {
+    const old = getProductStock(p.id);
+    const keys = Array.from(new Set(Object.keys(old).concat(Object.keys(counts))));
+    changeStock(keys.map(key => ({ productId: p.id, name: p.name, key, change: (counts[key] || 0) - (old[key] || 0) })),
+                reason, note ? { note } : null);
+    const stock = read(KEY_STOCK, {});
+    stock[p.id] = Object.assign({}, counts);
+    write(KEY_STOCK, stock);
+  }
+
+  function getStockLog(productId) {
+    const log = read(KEY_STOCKLOG, []);
+    return productId ? log.filter(e => e.productId === productId) : log;
   }
 
   return { getOrders, getOrder, addOrder, updateOrder, getBrand, saveBrand, resetBrand, resetDemo,
-           getProducts, saveProduct, deleteProduct, resetProducts };
+           getProducts, saveProduct, deleteProduct, resetProducts,
+           getStock, getProductStock, changeStock, setProductStock, getStockLog };
 })();

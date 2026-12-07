@@ -16,19 +16,28 @@
     pick: {},                 // { size, colour } chosen in the open picker
     draft: freshDraft(),      // customer / delivery / payment fields
     editingId: null,          // set when editing an existing order
+    editTaken: [],            // items the order being edited already took out of stock
     productQuery: "",
     pmQuery: "",              // search on the Products screen
     pd: null,                 // product being added/edited
     orderQuery: "",
     orderFilter: "all",
-    reportDay: U.dayKey(new Date())
+    reportDay: U.dayKey(new Date()),
+    invQuery: "",             // search on the Inventory screen
+    invFilter: "all",         // all | low | out
+    invOpen: null,            // product id whose stock grid is open on the Inventory screen
+    rs: null,                 // restock form being filled in
+    rsQuery: "",              // search on the "pick a product to restock" list
+    histFilter: "all",        // Stock history: all | sale | restock | adjust | order
+    histLimit: 120,           // rows shown before "Show more"
+    histFor: null             // product whose history is shown (null = whole shop)
   };
   function freshDraft() {
     // paid: null means "automatic" (COD = nothing paid yet, other methods = paid in full)
     return { name: "", phone: "", city: "", channel: "Instagram", deliveryId: "colombo", paymentId: "cod", discount: 0, paid: null, notes: "" };
   }
   function resetOrderForm() {
-    state.cart = []; state.picker = null; state.pick = {}; state.draft = freshDraft(); state.editingId = null; state.productQuery = "";
+    state.cart = []; state.picker = null; state.pick = {}; state.draft = freshDraft(); state.editingId = null; state.editTaken = []; state.productQuery = "";
   }
 
   const NAV = [
@@ -37,10 +46,11 @@
     { route: "orders", label: "Orders", icon: "list" },
     { route: "report", label: "Daily report", short: "Report", icon: "chart" },
     { route: "products", label: "Products", icon: "bag" },
+    { route: "inventory", label: "Inventory", icon: "box" },
     { route: "settings", label: "Branding", icon: "palette" }
   ];
-  // The phone's bottom bar has room for 5: "Shop" opens Products and Branding (tabs at the top)
-  const BOTTOM_NAV = [NAV[0], NAV[1], NAV[2], NAV[3], { route: "products", label: "Shop", icon: "bag", group: ["products", "settings"] }];
+  // The phone's bottom bar has room for 5: "Shop" opens Products, Inventory and Branding (tabs at the top)
+  const BOTTOM_NAV = [NAV[0], NAV[1], NAV[2], NAV[3], { route: "products", label: "Shop", icon: "bag", group: ["products", "inventory", "settings"] }];
 
   /* ------------------------------------------------------------------
      BRANDING — applies the shop's name, logo and colour everywhere
@@ -81,9 +91,9 @@
     const [name, id] = path.split("/");
     const params = new URLSearchParams(query || "");
     const views = { dashboard: viewDashboard, new: viewNew, edit: viewEdit, orders: viewOrders, invoice: viewInvoice, report: viewReport,
-                    products: viewProducts, product: viewProductEdit, settings: viewSettings };
+                    products: viewProducts, product: viewProductEdit, inventory: viewInventory, restock: viewRestock, history: viewHistory, settings: viewSettings };
     const fn = views[name] || viewDashboard;
-    const navFor = { invoice: "orders", edit: "orders", product: "products" };
+    const navFor = { invoice: "orders", edit: "orders", product: "products", restock: "inventory", history: "inventory" };
 
     renderNav(navFor[name] || (views[name] ? name : "dashboard"));
     await fn(id, params);
@@ -244,7 +254,21 @@
   function addLine(p, size, colour) {
     const line = state.cart.find(l => l.productId === p.id && l.size === size && l.colour === colour);
     if (line) line.qty++;
-    else state.cart.push({ productId: p.id, sku: p.sku, name: p.name, price: p.price, size, colour, qty: 1 });
+    // cost is saved with the line, so later cost changes don't rewrite past profit
+    else state.cart.push({ productId: p.id, sku: p.sku, name: p.name, price: p.price, cost: p.cost, size, colour, qty: 1 });
+  }
+
+  /* How many of one size/colour are still free while this order is being made:
+     stock, minus what's in the cart, plus what this order already took (when editing). */
+  function freeStock(productId, key, stock) {
+    const have = ((stock || Store.getStock())[productId] || {})[key] || 0;
+    const qtyIn = items => items.filter(l => l.productId === productId && U.stockKey(l.size, l.colour) === key).reduce((s, l) => s + l.qty, 0);
+    return have + qtyIn(state.editTaken) - qtyIn(state.cart);
+  }
+  // After adding something: warn if there wasn't enough in stock
+  function warnIfShort(p, size, colour) {
+    const left = freeStock(p.id, U.stockKey(size, colour));
+    if (left < 0) toast("Not enough " + p.name + (U.variant({ size, colour }) ? " (" + U.variant({ size, colour }) + ")" : "") + " in stock. You can still save the order.", true);
   }
 
   // Turn the form into an order object (and work out the "paid now" amount)
@@ -272,6 +296,7 @@
     if (state.editingId !== id) {
       state.editingId = id;
       state.cart = o.items.map(it => Object.assign({}, it));
+      state.editTaken = o.stockTaken && o.status !== "cancelled" ? o.items.map(it => Object.assign({}, it)) : [];
       state.picker = null; state.pick = {}; state.productQuery = "";
       state.draft = { name: o.customer.name, phone: o.customer.phone, city: o.customer.city, channel: o.channel, deliveryId: o.deliveryId,
                       paymentId: o.paymentId, discount: o.discount || 0, paid: U.totals(o).paid, notes: o.notes || "" };
@@ -333,23 +358,38 @@
   function renderProducts() {
     const q = state.productQuery.toLowerCase();
     const list = Store.getProducts().filter(p => p.active !== false).filter(p => !q || (p.name + " " + p.sku + " " + p.category + " " + (p.colours || []).join(" ")).toLowerCase().includes(q));
+    const stock = Store.getStock();
     $("#products").innerHTML = list.length ? list.map(p => {
       const inCart = state.cart.filter(l => l.productId === p.id).reduce((s, l) => s + l.qty, 0);
       const hint = p.sizes && p.sizes.length ? p.sizes.join(" · ") : p.colours && p.colours.length ? p.colours.length + " colours" : "";
       const open = state.picker === p.id;
-      let html = '<div class="product' + (inCart ? " in-cart" : "") + (open ? " picking" : "") + '">' +
+      const sizes = p.sizes && p.sizes.length ? p.sizes : null, colours = p.colours && p.colours.length ? p.colours : null;
+      // Free stock for any choice; leaving size or colour out adds up all of them
+      const free = (size, colour) => U.variants(p)
+        .filter(v => (size == null || v.size === size) && (colour == null || v.colour === colour))
+        .reduce((s, v) => s + freeStock(p.id, v.key, stock), 0);
+      const left = free(), limit = U.lowLimit(p);
+      const stockTag = left <= 0 ? '<span class="stock-tag out">Sold out</span>'
+        : '<span class="stock-tag' + (left <= limit ? " low" : "") + '">' + left + " left</span>";
+      let html = '<div class="product' + (inCart ? " in-cart" : "") + (open ? " picking" : "") + (left <= 0 && !inCart ? " sold-out" : "") + '">' +
         '<div class="product-top"><div class="swatch">' + U.esc(productCode(p)) + '</div><div style="min-width:0"><div class="product-name">' + U.esc(p.name) +
         '</div><div class="product-price num">' + U.money(p.price) + (hint ? ' <span class="p-hint">· ' + U.esc(hint) + "</span>" : "") +
-        (inCart ? ' <span class="in-count">' + inCart + " added</span>" : "") + "</div></div></div>" +
+        "</div><div>" + stockTag + (inCart ? ' <span class="in-count">' + inCart + " added</span>" : "") + "</div></div></div>" +
         (open ? "" : '<button class="add-btn" data-add="' + p.id + '">' + Icon("plus", 15) + "Add</button>");
       if (open) {
         const s = state.pick;
-        const ready = (!p.sizes || s.size) && (!p.colours || s.colour);
+        const ready = (!sizes || s.size) && (!colours || s.colour);
+        // A chip's count follows the other choice once it's made (e.g. pick Blue -> sizes show Blue stock)
+        const chipCount = n => '<small class="ck' + (n <= 0 ? " out" : n <= limit ? " low" : "") + '">' + (n <= 0 ? "0" : n) + "</small>";
+        const sizeN = z => free(z, colours ? (s.colour || null) : undefined);
+        const colourN = c => free(sizes ? (s.size || null) : undefined, c);
+        const chosenLeft = ready ? free(sizes ? s.size : undefined, colours ? s.colour : undefined) : 1;
         html += '<div class="picker">' +
-          (p.sizes ? '<div class="pk-label">Size</div><div class="pk-chips">' + p.sizes.map(z =>
-            '<button class="chip chip-sm' + (s.size === z ? " active" : "") + '" data-pick-size="' + U.esc(z) + '">' + U.esc(z) + "</button>").join("") + "</div>" : "") +
-          (p.colours ? '<div class="pk-label">Colour</div><div class="pk-chips">' + p.colours.map(c =>
-            '<button class="chip chip-sm' + (s.colour === c ? " active" : "") + '" data-pick-colour="' + U.esc(c) + '">' + colourDot(c) + U.esc(c) + "</button>").join("") + "</div>" : "") +
+          (sizes ? '<div class="pk-label">Size</div><div class="pk-chips">' + sizes.map(z => { const n = sizeN(z);
+            return '<button class="chip chip-sm' + (s.size === z ? " active" : "") + (n <= 0 ? " chip-out" : "") + '" data-pick-size="' + U.esc(z) + '">' + U.esc(z) + chipCount(n) + "</button>"; }).join("") + "</div>" : "") +
+          (colours ? '<div class="pk-label">Colour</div><div class="pk-chips">' + colours.map(c => { const n = colourN(c);
+            return '<button class="chip chip-sm' + (s.colour === c ? " active" : "") + (n <= 0 ? " chip-out" : "") + '" data-pick-colour="' + U.esc(c) + '">' + colourDot(c) + U.esc(c) + chipCount(n) + "</button>"; }).join("") + "</div>" : "") +
+          (chosenLeft <= 0 ? '<div class="pk-warn">' + Icon("box", 16) + "Sold out. You can still add it, and stock will go below zero until you restock.</div>" : "") +
           '<div class="pk-actions"><button class="btn btn-sm" data-action="picker-close">Cancel</button>' +
           '<button class="btn btn-sm btn-primary" data-action="picker-add"' + (ready ? "" : " disabled") + ">" + Icon("plus", 15) + "Add to order</button></div></div>";
       }
@@ -360,11 +400,13 @@
   function renderSummary() {
     const o = draftOrder(), t = U.totals(o);
     $("#sum-count").textContent = t.itemCount ? t.itemCount + (t.itemCount === 1 ? " item" : " items") : "";
+    const stock = Store.getStock();
     $("#sum-lines").innerHTML = state.cart.length
       ? state.cart.map((l, i) => {
-          const v = U.variant(l);
+          const v = U.variant(l), short = freeStock(l.productId, U.stockKey(l.size, l.colour), stock) < 0;
           return '<div class="sum-line"><div class="sl-main"><div class="sl-name">' + U.esc(l.name) + '</div><div class="sl-var">' +
-            (l.colour ? colourDot(l.colour) : "") + U.esc(v ? v + " · " : "") + U.money(l.price) + "</div></div>" +
+            (l.colour ? colourDot(l.colour) : "") + U.esc(v ? v + " · " : "") + U.money(l.price) +
+            (short ? ' <span class="sl-warn">· not enough in stock</span>' : "") + "</div></div>" +
             '<div class="stepper"><button class="icon-btn" data-line-dec="' + i + '" aria-label="Remove one">' + Icon("minus", 15) + '</button><span class="qty">' + l.qty +
             '</span><button class="icon-btn" data-line-inc="' + i + '" aria-label="Add one">' + Icon("plus", 15) + "</button></div></div>";
         }).join("")
@@ -647,6 +689,7 @@
   function shopTabs(active) {
     return '<div class="tabs">' +
       '<a class="' + (active === "products" ? "active" : "") + '" href="#/products">' + Icon("bag", 16) + "Products</a>" +
+      '<a class="' + (active === "inventory" ? "active" : "") + '" href="#/inventory">' + Icon("box", 16) + "Inventory</a>" +
       '<a class="' + (active === "settings" ? "active" : "") + '" href="#/settings">' + Icon("palette", 16) + "Branding</a></div>";
   }
   function productHint(p) {
@@ -674,6 +717,8 @@
       $("#pm-list").innerHTML = '<div class="empty">' + Icon("bag", 28) + (q ? "No products match." : "No products yet — tap “Add product”.") + "</div>";
       return;
     }
+    const stock = Store.getStock();
+    const units = p => Object.values(stock[p.id] || {}).reduce((s, q) => s + Math.max(0, q), 0);
     const cats = [];
     list.forEach(p => { const c = p.category || "Other"; if (!cats.includes(c)) cats.push(c); });
     $("#pm-list").innerHTML = cats.map(cat => {
@@ -681,7 +726,7 @@
       return '<div class="list-group-title">' + U.esc(cat) + " · " + items.length + '</div><ul class="order-list">' + items.map(p =>
         '<li><a class="order-row prod-row' + (p.active === false ? " is-hidden" : "") + '" href="#/product/' + p.id + '">' +
         '<div class="swatch">' + U.esc(productCode(p)) + '</div>' +
-        '<div class="order-main"><div class="order-name">' + U.esc(p.name) + '</div><div class="order-meta">' + U.esc(productHint(p)) + "</div></div>" +
+        '<div class="order-main"><div class="order-name">' + U.esc(p.name) + '</div><div class="order-meta">' + U.esc(productHint(p)) + " · " + units(p) + " in stock</div></div>" +
         '<div class="order-right"><div class="order-amt num">' + U.money(p.price) + "</div>" +
         (p.active === false ? '<span class="badge hidden-b">Hidden</span>' : "") + "</div></a></li>").join("") + "</ul>";
     }).join("");
@@ -691,10 +736,14 @@
     const existing = id && id !== "new" ? productById(id) : null;
     if (id !== "new" && !existing) { viewEl.innerHTML = '<div class="empty">Product not found. <a href="#/products">Back to products</a></div>'; return; }
     if (!state.pd || state.pd._for !== id) {
+      const stock = {};
+      if (existing) { const ps = Store.getProductStock(id); Object.keys(ps).forEach(k => { stock[k] = String(ps[k]); }); }
       state.pd = existing
-        ? { _for: id, name: existing.name, price: String(existing.price), category: existing.category || "", sku: existing.sku || "",
-            sizes: (existing.sizes || []).slice(), colours: (existing.colours || []).slice(), active: existing.active !== false }
-        : { _for: id, name: "", price: "", category: "", sku: "", sizes: [], colours: [], active: true };
+        ? { _for: id, name: existing.name, price: String(existing.price), cost: existing.cost > 0 ? String(existing.cost) : "",
+            category: existing.category || "", sku: existing.sku || "",
+            sizes: (existing.sizes || []).slice(), colours: (existing.colours || []).slice(), active: existing.active !== false,
+            lowAt: existing.lowAt != null ? String(existing.lowAt) : "", stock }
+        : { _for: id, name: "", price: "", cost: "", category: "", sku: "", sizes: [], colours: [], active: true, lowAt: "", stock };
     }
     const d = state.pd;
     const cats = [...new Set(Store.getProducts().map(p => p.category).filter(Boolean))];
@@ -706,10 +755,17 @@
       '<div class="pe-layout"><div class="card card-pad"><div class="form-grid">' +
         '<div class="field full"><label for="pe-name">Product name</label><input class="input" id="pe-name" data-pfield="name" autocomplete="off" placeholder="e.g. Batik Maxi Dress" value="' + U.esc(d.name) + '"></div>' +
         '<div class="field"><label for="pe-price">Price (Rs.)</label><input class="input num" id="pe-price" data-pfield="price" inputmode="numeric" autocomplete="off" placeholder="e.g. 4500" value="' + U.esc(d.price) + '"></div>' +
-        '<div class="field"><label for="pe-cat">Category</label><input class="input" id="pe-cat" data-pfield="category" list="pe-cats" autocomplete="off" placeholder="e.g. Women" value="' + U.esc(d.category) + '">' +
+        '<div class="field"><label for="pe-cost">Cost price (' + U.esc(C.currency) + ') <span class="muted" style="font-weight:400">(optional)</span></label>' +
+          '<input class="input num" id="pe-cost" data-pfield="cost" inputmode="numeric" autocomplete="off" placeholder="What you pay for one" value="' + U.esc(d.cost) + '">' +
+          '<div class="field-hint" id="pe-margin" style="margin-top:0"></div></div>' +
+        '<div class="field full"><label for="pe-cat">Category</label><input class="input" id="pe-cat" data-pfield="category" list="pe-cats" autocomplete="off" placeholder="e.g. Women" value="' + U.esc(d.category) + '">' +
           '<datalist id="pe-cats">' + cats.map(c => '<option value="' + U.esc(c) + '">').join("") + "</datalist></div>" +
         '<div class="field full"><label>Sizes</label><div id="pe-sizes"></div></div>' +
         '<div class="field full"><label>Colours</label><div id="pe-colours"></div></div>' +
+        '<div class="field full"><label>Stock right now</label><div id="pe-stock"></div>' +
+          '<div class="low-row"><label for="pe-low">Warn me when a size/colour has</label>' +
+          '<input class="input num" id="pe-low" data-pfield="lowAt" inputmode="numeric" autocomplete="off" placeholder="' + U.lowLimit({}) + '" value="' + U.esc(d.lowAt) + '">' +
+          "<span>or fewer left</span></div></div>" +
         '<div class="field full"><label class="switch-row"><input type="checkbox" id="pe-active"' + (d.active ? " checked" : "") + '><span class="switch"></span>' +
           "<span><b>Show on the New order screen</b><small>Turn off when it's sold out. You can turn it back on any time.</small></span></label></div>" +
         '<div class="field full"><label for="pe-sku">Product code <span class="muted" style="font-weight:400">(optional — made for you if empty)</span></label>' +
@@ -721,7 +777,55 @@
       "</div>" +
       '<div class="card card-pad pe-side"><div class="section-title">How it will look</div><div id="pe-preview"></div>' +
       '<div class="field-hint" style="margin-top:12px">This is how the product shows on the New order screen.</div></div></div>';
-    renderSizeEditor(); renderColourEditor(); renderProductPreview();
+    renderSizeEditor(); renderColourEditor(); renderStockEditor(); renderProductPreview();
+  }
+
+  // Numbers typed by people: "4,500" -> 4500, "" -> 0. toInt keeps a minus sign (stock owed to customers).
+  const toNum = v => Number(String(v == null ? "" : v).replace(/[^\d.]/g, "")) || 0;
+  const toInt = v => { const n = parseInt(String(v == null ? "" : v).replace(/[^\d-]/g, ""), 10); return isNaN(n) ? 0 : n; };
+
+  // A table with one cell per size/colour: sizes down the side, colours across the top.
+  // cell(v) returns the HTML for one cell, where v = { key, size, colour }.
+  function variantGrid(p, cell) {
+    const sizes = p.sizes && p.sizes.length ? p.sizes : null, colours = p.colours && p.colours.length ? p.colours : null;
+    if (!sizes && !colours) return '<div class="vgrid-single">' + cell({ key: U.stockKey() }) + "</div>";
+    const colHead = c => colourDot(c) + U.esc(c);
+    if (sizes && colours) {
+      return '<div class="vgrid-wrap"><table class="vgrid"><thead><tr><th></th>' + colours.map(c => "<th>" + colHead(c) + "</th>").join("") + "</tr></thead><tbody>" +
+        sizes.map(s => '<tr><th class="rh">' + U.esc(s) + "</th>" +
+          colours.map(c => "<td>" + cell({ key: U.stockKey(s, c), size: s, colour: c }) + "</td>").join("") + "</tr>").join("") +
+        "</tbody></table></div>";
+    }
+    // Only sizes, or only colours: one row
+    const list = sizes || colours;
+    return '<div class="vgrid-wrap"><table class="vgrid"><thead><tr>' + list.map(x => "<th>" + (sizes ? U.esc(x) : colHead(x)) + "</th>").join("") +
+      "</tr></thead><tbody><tr>" +
+      list.map(x => "<td>" + cell(sizes ? { key: U.stockKey(x, ""), size: x } : { key: U.stockKey("", x), colour: x }) + "</td>").join("") +
+      "</tr></tbody></table></div>";
+  }
+
+  function renderStockEditor() {
+    const d = state.pd, el = $("#pe-stock"); if (!el) return;
+    el.innerHTML = variantGrid(d, v =>
+      '<input class="input num vg-in" inputmode="numeric" autocomplete="off" placeholder="0" data-stock-key="' + U.esc(v.key) + '" aria-label="' +
+      U.esc((U.variant(v) || "Stock") + " in stock") + '" value="' + U.esc(d.stock[v.key] != null ? d.stock[v.key] : "") + '">') +
+      '<div class="stock-total" id="pe-stock-total"></div>';
+    renderStockTotal();
+  }
+  function renderStockTotal() {
+    const d = state.pd, el = $("#pe-stock-total"); if (!el) return;
+    const vars = U.variants(d), total = vars.reduce((s, v) => s + toInt(d.stock[v.key]), 0);
+    el.textContent = vars.length > 1 ? "Total: " + total + (total === 1 ? " item" : " items") : "";
+  }
+  function renderMargin() {
+    const d = state.pd, el = $("#pe-margin"); if (!el) return;
+    const price = toNum(d.price), cost = toNum(d.cost);
+    el.classList.remove("warn");
+    if (!cost) { el.textContent = "Used to work out profit and what your stock is worth."; return; }
+    if (!price) { el.textContent = ""; return; }
+    const m = price - cost;
+    el.textContent = (m >= 0 ? "You make " : "You lose ") + U.money(Math.abs(m)) + " on each one (" + Math.round((m / price) * 100) + "%)";
+    if (m < 0) el.classList.add("warn");
   }
 
   function renderSizeEditor() {
@@ -748,6 +852,7 @@
   }
 
   function renderProductPreview() {
+    renderMargin();
     const d = state.pd, el = $("#pe-preview"); if (!el) return;
     const p = { name: d.name || "Product name", price: Number(d.price) || 0, sku: d.sku || makeSku(d.name || "New"), sizes: d.sizes, colours: d.colours };
     el.innerHTML = '<div class="product' + (d.active ? "" : " is-hidden") + '"><div class="product-top"><div class="swatch">' + U.esc(productCode(p)) +
@@ -773,27 +878,302 @@
     if (!values.length) { inp.focus(); return; }
     values.forEach(v => { if (!state.pd[listKey].some(x => x.toLowerCase() === v.toLowerCase())) state.pd[listKey].push(v); });
     listKey === "sizes" ? renderSizeEditor() : renderColourEditor();
-    renderProductPreview();
+    renderStockEditor(); renderProductPreview();
     $("#" + inputId).focus();
   }
 
   function saveProduct() {
     const d = state.pd, id = d._for;
-    const name = d.name.trim(), price = Number(String(d.price).replace(/[^\d.]/g, ""));
+    const name = d.name.trim(), price = toNum(d.price), cost = toNum(d.cost);
     let bad = false;
     if (!name) { $("#pe-name").classList.add("invalid"); bad = true; }
     if (!(price > 0)) { $("#pe-price").classList.add("invalid"); bad = true; }
     if (bad) { toast("Please add a name and a price", true); return; }
     const pid = id === "new" ? "p" + Date.now().toString(36) : id;
-    Store.saveProduct({
-      id: pid, name, price: Math.round(price), category: d.category.trim() || "Other",
+    const product = {
+      id: pid, name, price: Math.round(price), cost: cost > 0 ? Math.round(cost) : undefined, category: d.category.trim() || "Other",
       sku: d.sku.trim().toUpperCase() || makeSku(name, pid),
       sizes: d.sizes.length ? d.sizes.slice() : undefined, colours: d.colours.length ? d.colours.slice() : undefined,
+      lowAt: String(d.lowAt).trim() === "" ? undefined : Math.max(0, toInt(d.lowAt)),
       active: d.active
-    });
+    };
+
+    // Stock for every size/colour the product has now. Removed sizes/colours lose their stock, so ask first.
+    const counts = {};
+    U.variants(product).forEach(v => { counts[v.key] = toInt(d.stock[v.key]); });
+    const old = Store.getProductStock(pid);
+    const lost = Object.keys(old).filter(k => !(k in counts) && old[k] > 0);
+    if (lost.length && !confirm("These sizes/colours still have stock, and it will be removed:\n\n" +
+        lost.map(k => "• " + (U.variant(U.keyParts(k)) || "Free size") + ": " + old[k]).join("\n") + "\n\nSave anyway?")) return;
+
+    Store.saveProduct(product);
+    Store.setProductStock(product, counts, id === "new" ? "opening" : "adjust", id === "new" ? "Opening stock" : "Changed on the product page");
     state.pd = null;
     toast(id === "new" ? name + " added" : "Changes saved");
     location.hash = "#/products";
+  }
+
+  /* ------------------------------------------------------------------
+     SCREEN: INVENTORY  (#/inventory)  and  RESTOCK  (#/restock/<id>)
+     ------------------------------------------------------------------ */
+  // Everything the inventory screens need to know about one product's stock
+  function stockInfo(p, ps) {
+    const limit = U.lowLimit(p);
+    const vars = U.variants(p).map(v => { const qty = ps[v.key] || 0; return Object.assign(v, { qty, level: U.stockLevel(qty, limit) }); });
+    return {
+      p, vars,
+      units: vars.reduce((s, v) => s + Math.max(0, v.qty), 0),
+      low: vars.filter(v => v.level === "low"),
+      out: vars.filter(v => v.level === "out")
+    };
+  }
+  const isShown = p => p.active !== false; // hidden products don't raise low-stock alerts
+  const unitsLabel = n => n + (n === 1 ? " item" : " items");
+
+  async function viewInventory() {
+    state.rs = null; // forget any half-finished restock
+    const stock = Store.getStock();
+    const infos = Store.getProducts().map(p => stockInfo(p, stock[p.id] || {}));
+    const units = infos.reduce((s, i) => s + i.units, 0);
+    const atCost = infos.reduce((s, i) => s + i.units * (i.p.cost || 0), 0);
+    const atPrice = infos.reduce((s, i) => s + i.units * i.p.price, 0);
+    const noCost = infos.filter(i => i.units && !(i.p.cost > 0)).length;
+    const shown = infos.filter(i => isShown(i.p));
+    const lowN = shown.reduce((s, i) => s + i.low.length, 0), outN = shown.reduce((s, i) => s + i.out.length, 0);
+    const kpi = (cls, icon, label, value, foot) =>
+      '<div class="card kpi' + cls + '"><div class="kpi-label">' + Icon(icon, 16) + label + '</div><div class="kpi-value">' + value + '</div><div class="kpi-foot">' + foot + "</div></div>";
+
+    viewEl.innerHTML = shopTabs("inventory") +
+      '<div class="page-head"><div><h1>Inventory</h1><div class="sub">How many of each size and colour you have, and what it\'s worth.</div></div>' +
+      '<div class="head-actions"><a class="btn" href="#/history">' + Icon("clock", 18) + "History</a>" +
+      '<a class="btn btn-primary" href="#/restock">' + Icon("plus", 18) + "Restock</a></div></div>" +
+      '<div class="grid kpis">' +
+        kpi(" kpi--hero", "trend", "Stock value", countMoney(atCost),
+            noCost ? noCost + " product" + (noCost > 1 ? "s have" : " has") + " no cost price yet" : "at cost · sells for " + U.money(atPrice)) +
+        kpi("", "box", "Items in stock", countInt(units), "across " + infos.length + " products") +
+        kpi("", "clock", "Running low", countInt(lowN), (lowN === 1 ? "size/colour" : "sizes/colours") + " with " + U.lowLimit({}) + " or fewer left") +
+        kpi("", "bag", "Sold out", countInt(outN), outN ? "restock or hide them" : "nothing sold out") +
+      "</div>" +
+      '<div class="card"><div class="toolbar"><label class="search">' + Icon("search", 18) +
+      '<input id="inv-search" placeholder="Search products…" value="' + U.esc(state.invQuery) + '"></label>' +
+      '<div class="chips" id="inv-chips"></div></div><div id="inv-list"></div></div>';
+    renderInvList();
+  }
+
+  function renderInvList() {
+    if (!$("#inv-list")) return;
+    const stock = Store.getStock(), q = state.invQuery.toLowerCase().trim();
+    const infos = Store.getProducts().map(p => stockInfo(p, stock[p.id] || {}))
+      .filter(i => !q || (i.p.name + " " + i.p.sku + " " + i.p.category + " " + (i.p.colours || []).join(" ")).toLowerCase().includes(q));
+    const counts = { all: infos.length, low: 0, out: 0 };
+    infos.forEach(i => { if (isShown(i.p)) { if (i.low.length) counts.low++; if (i.out.length) counts.out++; } });
+    $("#inv-chips").innerHTML = [["all", "All"], ["low", "Running low"], ["out", "Sold out"]].map(f =>
+      '<button class="chip' + (state.invFilter === f[0] ? " active" : "") + '" data-inv-filter="' + f[0] + '">' + f[1] +
+      '<span class="count">' + counts[f[0]] + "</span></button>").join("");
+
+    const list = infos.filter(i => state.invFilter === "all" || (isShown(i.p) && i[state.invFilter].length));
+    if (!list.length) {
+      $("#inv-list").innerHTML = '<div class="empty">' + Icon("box", 28) +
+        (q ? "No products match." : state.invFilter === "low" ? "Nothing is running low." : state.invFilter === "out" ? "Nothing is sold out." : "No products yet.") + "</div>";
+      return;
+    }
+    const cats = [];
+    list.forEach(i => { const c = i.p.category || "Other"; if (!cats.includes(c)) cats.push(c); });
+    $("#inv-list").innerHTML = cats.map(cat => {
+      const items = list.filter(i => (i.p.category || "Other") === cat);
+      return '<div class="list-group-title">' + U.esc(cat) + " · " + items.length + '</div><ul class="order-list">' + items.map(invRow).join("") + "</ul>";
+    }).join("");
+  }
+
+  function invRow(i) {
+    const p = i.p, open = state.invOpen === p.id, shown = isShown(p);
+    const flags = (!shown ? '<span class="badge hidden-b">Hidden</span>' : "") +
+      (i.out.length ? '<span class="badge out">' + i.out.length + " sold out</span>" : "") +
+      (i.low.length ? '<span class="badge low">' + i.low.length + " low</span>" : "") +
+      (shown && !i.out.length && !i.low.length ? '<span class="badge ok">In stock</span>' : "");
+    // The sizes/colours that need attention, e.g. "M / Blue: 1 left · L / Maroon: sold out"
+    const watch = i.out.concat(i.low);
+    const watchText = watch.slice(0, 3).map(v => (U.variant(v) ? U.variant(v) + ": " : "") + (v.qty <= 0 ? "sold out" : v.qty + " left")).join(" · ") +
+      (watch.length > 3 ? " · +" + (watch.length - 3) + " more" : "");
+    const byKey = {};
+    i.vars.forEach(v => { byKey[v.key] = v; });
+
+    return '<li class="inv-item"><button class="order-row inv-row' + (shown ? "" : " is-hidden") + (open ? " open" : "") + '" data-inv-open="' + p.id + '" aria-expanded="' + open + '">' +
+      '<div class="swatch">' + U.esc(productCode(p)) + "</div>" +
+      '<div class="order-main"><div class="order-name">' + U.esc(p.name) + '</div><div class="order-meta">' + U.money(p.price) + " each" +
+        (p.cost > 0 ? " · " + U.money(i.units * p.cost) + " at cost" : "") + "</div>" +
+        (watch.length && shown ? '<div class="inv-watch">' + U.esc(watchText) + "</div>" : "") + "</div>" +
+      '<div class="order-right"><div class="order-amt num">' + i.units + ' <small class="muted">in stock</small></div><div class="inv-flags">' + flags + "</div></div>" +
+      "</button>" +
+      (open ? '<div class="inv-detail">' +
+        variantGrid(p, v => { const x = byKey[v.key]; return '<span class="vq ' + x.level + '">' + x.qty + "</span>"; }) +
+        '<div class="inv-detail-actions"><a class="btn btn-sm btn-primary" href="#/restock/' + p.id + '">' + Icon("plus", 15) + "Restock</a>" +
+        '<a class="btn btn-sm" href="#/history/' + p.id + '">' + Icon("clock", 15) + "History</a>" +
+        '<a class="btn btn-sm" href="#/product/' + p.id + '">Edit product</a></div></div>' : "") +
+      "</li>";
+  }
+
+  async function viewRestock(id) {
+    const p = id ? productById(id) : null;
+    if (id && !p) { viewEl.innerHTML = '<div class="empty">Product not found. <a href="#/inventory">Back to inventory</a></div>'; return; }
+    const back = '<a class="back-link" href="#/inventory">' + Icon("back", 16) + "Inventory</a>";
+
+    // No product chosen yet: pick one
+    if (!p) {
+      viewEl.innerHTML = back +
+        '<div class="page-head"><div><h1>Restock</h1><div class="sub">Which product arrived?</div></div></div>' +
+        '<div class="card"><div class="toolbar"><label class="search">' + Icon("search", 18) +
+        '<input id="rs-search" placeholder="Search products…" value="' + U.esc(state.rsQuery) + '"></label></div><div id="rs-pick"></div></div>';
+      renderRestockPick();
+      return;
+    }
+
+    if (!state.rs || state.rs._for !== id) state.rs = { _for: id, add: {}, cost: p.cost > 0 ? String(p.cost) : "", note: "" };
+    const many = U.variants(p).length > 1;
+    viewEl.innerHTML = back +
+      '<div class="page-head"><div><h1>Restock: ' + U.esc(p.name) + '</h1><div class="sub">Type how many of each arrived. Leave the rest empty.</div></div></div>' +
+      '<div class="pe-layout"><div class="card card-pad">' +
+        '<div class="section-title">How many arrived?</div>' +
+        (many ? '<div class="add-row rs-fill"><input class="input" id="rs-all" inputmode="numeric" autocomplete="off" placeholder="Same number for all, e.g. 5">' +
+          '<button class="btn btn-sm" data-action="rs-fill">Fill all</button></div>' : "") +
+        '<div id="rs-grid"></div>' +
+        '<div class="form-grid" style="margin-top:22px">' +
+          '<div class="field"><label for="rs-cost">Cost per item (' + U.esc(C.currency) + ')</label>' +
+            '<input class="input num" id="rs-cost" data-rsfield="cost" inputmode="numeric" autocomplete="off" placeholder="What you paid for one" value="' + U.esc(state.rs.cost) + '">' +
+            '<div class="field-hint" style="margin-top:0">If it changed, this becomes the product\'s new cost price.</div></div>' +
+          '<div class="field"><label for="rs-note">Note <span class="muted" style="font-weight:400">(optional)</span></label>' +
+            '<input class="input" id="rs-note" data-rsfield="note" autocomplete="off" placeholder="e.g. From the Kandy supplier" value="' + U.esc(state.rs.note) + '"></div>' +
+        "</div>" +
+      "</div>" +
+      '<div class="card card-pad pe-side"><div class="section-title">Summary</div><div id="rs-sum"></div>' +
+        '<button class="btn btn-primary btn-lg btn-block" style="margin-top:16px" data-action="rs-save">' + Icon("check", 18) + "Add to stock</button></div>" +
+      "</div>";
+    renderRestockGrid();
+    renderRestockSummary();
+  }
+
+  function renderRestockPick() {
+    const el = $("#rs-pick"); if (!el) return;
+    const stock = Store.getStock(), q = state.rsQuery.toLowerCase().trim();
+    const list = Store.getProducts().filter(p => !q || (p.name + " " + p.sku + " " + p.category).toLowerCase().includes(q));
+    if (!list.length) { el.innerHTML = '<div class="empty">' + Icon("search", 28) + "No products match.</div>"; return; }
+    el.innerHTML = '<ul class="order-list">' + list.map(p => {
+      const i = stockInfo(p, stock[p.id] || {});
+      return '<li><a class="order-row prod-row' + (isShown(p) ? "" : " is-hidden") + '" href="#/restock/' + p.id + '">' +
+        '<div class="swatch">' + U.esc(productCode(p)) + '</div><div class="order-main"><div class="order-name">' + U.esc(p.name) +
+        '</div><div class="order-meta">' + unitsLabel(i.units) + " in stock" + (i.out.length && isShown(p) ? " · " + i.out.length + " sold out" : "") + "</div></div>" +
+        '<div class="order-right muted">' + Icon("next", 18) + "</div></a></li>";
+    }).join("") + "</ul>";
+  }
+
+  function renderRestockGrid() {
+    const el = $("#rs-grid"); if (!el) return;
+    const p = productById(state.rs._for), ps = Store.getProductStock(p.id);
+    el.innerHTML = variantGrid(p, v =>
+      '<div class="rs-cell"><input class="input num vg-in" inputmode="numeric" autocomplete="off" placeholder="0" data-rs-key="' + U.esc(v.key) + '" aria-label="' +
+      U.esc((U.variant(v) || p.name) + " arrived") + '" value="' + U.esc(state.rs.add[v.key] || "") + '"><small>has ' + (ps[v.key] || 0) + "</small></div>");
+  }
+
+  function restockAdds() {
+    const p = productById(state.rs._for);
+    return U.variants(p).map(v => ({ productId: p.id, name: p.name, key: v.key, change: Math.max(0, toInt(state.rs.add[v.key])) })).filter(c => c.change > 0);
+  }
+
+  function renderRestockSummary() {
+    const el = $("#rs-sum"); if (!el) return;
+    const p = productById(state.rs._for), adds = restockAdds();
+    const n = adds.reduce((s, c) => s + c.change, 0), cost = toNum(state.rs.cost);
+    const now = stockInfo(p, Store.getProductStock(p.id)).units;
+    el.innerHTML =
+      '<div class="kv"><span>Arriving</span><span class="num"><b>' + unitsLabel(n) + "</b></span></div>" +
+      (cost ? '<div class="kv"><span>Batch cost</span><span class="num">' + U.money(n * cost) + "</span></div>" : "") +
+      '<div class="kv"><span>In stock now</span><span class="num">' + now + "</span></div>" +
+      '<div class="kv"><span>After restock</span><span class="num"><b>' + (now + n) + "</b></span></div>" +
+      (cost && p.cost > 0 && Math.round(cost) !== p.cost
+        ? '<div class="field-hint">Cost price changes from ' + U.money(p.cost) + " to " + U.money(cost) + ".</div>" : "");
+  }
+
+  function restockFillAll() {
+    const inp = $("#rs-all"); if (!inp || !state.rs) return;
+    const n = Math.max(0, toInt(inp.value));
+    if (!n) { inp.focus(); return; }
+    U.variants(productById(state.rs._for)).forEach(v => { state.rs.add[v.key] = String(n); });
+    renderRestockGrid(); renderRestockSummary();
+  }
+
+  function saveRestock() {
+    const rs = state.rs, p = productById(rs._for), adds = restockAdds();
+    if (!adds.length) { toast("Type how many arrived first", true); return; }
+    const cost = Math.round(toNum(rs.cost));
+    if (cost > 0 && cost !== p.cost) Store.saveProduct(Object.assign({}, p, { cost }));
+    const extra = {};
+    if (rs.note.trim()) extra.note = rs.note.trim();
+    if (cost > 0) extra.unitCost = cost;
+    Store.changeStock(adds, "restock", extra);
+    const n = adds.reduce((s, c) => s + c.change, 0);
+    state.rs = null;
+    state.invOpen = p.id; // show its new stock straight away
+    toast("Added " + unitsLabel(n) + " to " + p.name);
+    location.hash = "#/inventory";
+  }
+
+  /* ------------------------------------------------------------------
+     SCREEN: STOCK HISTORY  (#/history  or  #/history/<productId>)
+     ------------------------------------------------------------------ */
+  const REASONS = {
+    opening: "Opening stock", restock: "Restocked", adjust: "Corrected",
+    sale: "Sold", edit: "Order edited", cancel: "Order cancelled", restore: "Order restored"
+  };
+  const HIST_FILTERS = [
+    ["all", "All", () => true],
+    ["sale", "Sales", e => e.reason === "sale"],
+    ["restock", "Restocks", e => e.reason === "restock" || e.reason === "opening"],
+    ["order", "Edits & cancels", e => e.reason === "edit" || e.reason === "cancel" || e.reason === "restore"],
+    ["adjust", "Corrections", e => e.reason === "adjust"]
+  ];
+
+  async function viewHistory(productId) {
+    const p = productId ? productById(productId) : null;
+    state.histLimit = 120;
+    // A deleted product keeps its history: take its name from the log
+    const name = p ? p.name : productId ? ((Store.getStockLog(productId)[0] || {}).name || "Deleted product") : "";
+    viewEl.innerHTML =
+      '<a class="back-link" href="#/inventory">' + Icon("back", 16) + "Inventory</a>" +
+      '<div class="page-head"><div><h1>' + (productId ? "History: " + U.esc(name) : "Stock history") + '</h1><div class="sub">' +
+      "Every item that came in or went out, newest first.</div></div>" +
+      (p ? '<div class="head-actions"><a class="btn btn-primary" href="#/restock/' + p.id + '">' + Icon("plus", 18) + "Restock</a></div>" : "") + "</div>" +
+      '<div class="card"><div class="toolbar"><div class="chips" id="h-chips"></div></div><div id="h-list"></div></div>';
+    state.histFor = productId || null;
+    renderHistory();
+  }
+
+  function renderHistory() {
+    const el = $("#h-list"); if (!el) return;
+    const all = Store.getStockLog(state.histFor).slice().reverse();
+    $("#h-chips").innerHTML = HIST_FILTERS.map(f => {
+      const n = all.filter(f[2]).length;
+      return f[0] !== "all" && !n ? "" : '<button class="chip' + (state.histFilter === f[0] ? " active" : "") + '" data-hist-filter="' + f[0] + '">' + f[1] +
+        '<span class="count">' + n + "</span></button>";
+    }).join("");
+    const test = (HIST_FILTERS.find(f => f[0] === state.histFilter) || HIST_FILTERS[0])[2];
+    const list = all.filter(test);
+    if (!list.length) { el.innerHTML = '<div class="empty">' + Icon("clock", 28) + "Nothing here yet.</div>"; return; }
+
+    let html = "", lastDay = "";
+    list.slice(0, state.histLimit).forEach(e => {
+      const k = U.dayKey(e.at);
+      if (k !== lastDay) { html += (lastDay ? "</ul>" : "") + '<div class="list-group-title">' + U.relDay(e.at) + '</div><ul class="order-list">'; lastDay = k; }
+      const v = U.variant(U.keyParts(e.key));
+      const what = (state.histFor ? (v || "Free size") : e.name + (v ? " · " + v : ""));
+      const meta = [REASONS[e.reason] || e.reason, e.invoiceNo, U.time(e.at), e.note].filter(Boolean).join(" · ");
+      const inner = '<div class="h-sign ' + (e.change > 0 ? "in" : "out") + '">' + (e.change > 0 ? "+" : "−") + Math.abs(e.change) + "</div>" +
+        '<div class="order-main"><div class="order-name">' + U.esc(what) + '</div><div class="order-meta">' + U.esc(meta) + "</div></div>" +
+        '<div class="order-right"><div class="order-amt num">' + e.after + '</div><div class="h-after">left after</div></div>';
+      html += "<li>" + (e.orderId ? '<a class="order-row h-row" href="#/invoice/' + e.orderId + '">' + inner + "</a>" : '<div class="order-row h-row">' + inner + "</div>") + "</li>";
+    });
+    html += "</ul>";
+    if (list.length > state.histLimit) html += '<div class="reset-row" style="padding-bottom:16px"><button class="btn btn-sm" data-action="hist-more">Show more (' + (list.length - state.histLimit) + " left)</button></div>";
+    el.innerHTML = html;
   }
 
   /* ------------------------------------------------------------------
@@ -914,7 +1294,7 @@
       if (hasOptions(p)) {
         state.picker = p.id;
         state.pick = { size: null, colour: p.colours && p.colours.length === 1 ? p.colours[0] : null };
-      } else { addLine(p); renderSummary(); }
+      } else { addLine(p); warnIfShort(p); renderSummary(); }
       renderProducts();
       return;
     }
@@ -928,10 +1308,15 @@
     }
 
     // --- product editor ---
-    if (ds.rmSize != null) { state.pd.sizes.splice(+ds.rmSize, 1); renderSizeEditor(); renderProductPreview(); return; }
-    if (ds.rmColour != null) { state.pd.colours.splice(+ds.rmColour, 1); renderColourEditor(); renderProductPreview(); return; }
-    if (ds.sizePreset) { state.pd.sizes = SIZE_PRESETS[ds.sizePreset].slice(); renderSizeEditor(); renderProductPreview(); return; }
-    if (ds.addColourName) { state.pd.colours.push(ds.addColourName); renderColourEditor(); renderProductPreview(); return; }
+    if (ds.rmSize != null) { state.pd.sizes.splice(+ds.rmSize, 1); renderSizeEditor(); renderStockEditor(); renderProductPreview(); return; }
+    if (ds.rmColour != null) { state.pd.colours.splice(+ds.rmColour, 1); renderColourEditor(); renderStockEditor(); renderProductPreview(); return; }
+    if (ds.sizePreset) { state.pd.sizes = SIZE_PRESETS[ds.sizePreset].slice(); renderSizeEditor(); renderStockEditor(); renderProductPreview(); return; }
+    if (ds.addColourName) { state.pd.colours.push(ds.addColourName); renderColourEditor(); renderStockEditor(); renderProductPreview(); return; }
+
+    // --- inventory ---
+    if (ds.invOpen) { state.invOpen = state.invOpen === ds.invOpen ? null : ds.invOpen; renderInvList(); return; }
+    if (ds.invFilter) { state.invFilter = ds.invFilter; renderInvList(); return; }
+    if (ds.histFilter) { state.histFilter = ds.histFilter; state.histLimit = 120; renderHistory(); return; }
 
     if (ds.filter) { state.orderFilter = ds.filter; renderOrderList(); return; }
     if (ds.color) { setBrand({ accent: ds.color }, true); $$(".sw").forEach(s => s.classList.toggle("active", s === t)); return; }
@@ -958,7 +1343,8 @@
       case "picker-add": {
         const p = productById(state.picker);
         addLine(p, state.pick.size || undefined, state.pick.colour || undefined);
-        toast("Added " + p.name + (U.variant(state.pick) ? " · " + U.variant(state.pick) : ""));
+        if (freeStock(p.id, U.stockKey(state.pick.size, state.pick.colour)) < 0) warnIfShort(p, state.pick.size || undefined, state.pick.colour || undefined);
+        else toast("Added " + p.name + (U.variant(state.pick) ? " · " + U.variant(state.pick) : ""));
         state.picker = null; state.pick = {};
         renderProducts(); renderSummary();
         return;
@@ -968,6 +1354,9 @@
       case "add-size": return addTags("sizes", "pe-size-in");
       case "add-colour": return addTags("colours", "pe-colour-in");
       case "product-save": return saveProduct();
+      case "rs-fill": return restockFillAll();
+      case "rs-save": return saveRestock();
+      case "hist-more": state.histLimit += 120; return renderHistory();
       case "product-delete": {
         if (!confirm("Delete “" + state.pd.name + "”? Invoices you've already made will still show it.")) return;
         Store.deleteProduct(state.pd._for); state.pd = null;
@@ -995,13 +1384,13 @@
         if (!confirm("Cancel this order? It will be removed from your sales and reports. You can restore it later.")) return;
         const o = await Store.getOrder(ds.id);
         await Store.updateOrder(ds.id, { status: "cancelled", prevStatus: o.status });
-        toast("Order cancelled");
+        toast(o.stockTaken ? "Order cancelled · items back in stock" : "Order cancelled");
         return viewInvoice(ds.id, new URLSearchParams());
       }
       case "restore-order": {
         const o = await Store.getOrder(ds.id);
         await Store.updateOrder(ds.id, { status: o.prevStatus || "pending" });
-        toast("Order restored");
+        toast(o.stockTaken ? "Order restored · items taken from stock again" : "Order restored");
         return viewInvoice(ds.id, new URLSearchParams());
       }
       case "rep-pdf": {
@@ -1064,6 +1453,11 @@
     if (t.id === "p-search") { state.productQuery = t.value; renderProducts(); return; }
     if (t.id === "o-search") { state.orderQuery = t.value; renderOrderList(); return; }
     if (t.id === "pm-search") { state.pmQuery = t.value; renderProductList(); return; }
+    if (t.id === "inv-search") { state.invQuery = t.value; renderInvList(); return; }
+    if (t.id === "rs-search") { state.rsQuery = t.value; renderRestockPick(); return; }
+    if (t.dataset.stockKey != null) { state.pd.stock[t.dataset.stockKey] = t.value; renderStockTotal(); return; }
+    if (t.dataset.rsKey != null) { state.rs.add[t.dataset.rsKey] = t.value; renderRestockSummary(); return; }
+    if (t.dataset.rsfield) { state.rs[t.dataset.rsfield] = t.value; renderRestockSummary(); return; }
     if (t.dataset.pfield) { state.pd[t.dataset.pfield] = t.value; t.classList.remove("invalid"); renderProductPreview(); return; }
     if (t.id === "f-discount") return amountInput(t, "discount");
     if (t.id === "f-paid") return amountInput(t, "paid");
@@ -1083,6 +1477,7 @@
     if (e.key !== "Enter") return;
     if (e.target.id === "pe-size-in") { e.preventDefault(); addTags("sizes", "pe-size-in"); }
     if (e.target.id === "pe-colour-in") { e.preventDefault(); addTags("colours", "pe-colour-in"); }
+    if (e.target.id === "rs-all") { e.preventDefault(); restockFillAll(); }
   });
 
   document.addEventListener("change", async e => {

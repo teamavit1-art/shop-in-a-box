@@ -144,5 +144,35 @@ window.SampleData = (function () {
     return orders;
   }
 
-  return { generate };
+  // Starting stock for every size/colour, logged as "Opening stock" two weeks ago.
+  // Middle sizes have more. A few are set low or sold out so the demo has alerts to show.
+  const DEMO_LOW = {
+    p02: { "|Mustard": 0 },
+    p03: { "M|Blue": 1, "L|Maroon": 0 },
+    p05: { "M|Green": 2, "L|Black": 0 },
+    p07: { "|Red": 2 },
+    p12: { "S|Black": 1 }
+  };
+  function stock(products) {
+    const r = rng("stock"), out = {}, log = [];
+    const at = U.addDays(new Date(), -14);
+    at.setHours(10, 0, 0, 0);
+    products.forEach(p => {
+      const ps = out[p.id] = {}, sizes = p.sizes || [];
+      U.variants(p).forEach(v => {
+        let qty;
+        if (sizes.length) {
+          const i = sizes.indexOf(v.size), mid = Math.min(i, sizes.length - 1 - i);
+          qty = 4 + mid * 3 + Math.floor(r() * 5);
+        } else qty = 5 + Math.floor(r() * 10);
+        if (DEMO_LOW[p.id] && v.key in DEMO_LOW[p.id]) qty = DEMO_LOW[p.id][v.key];
+        ps[v.key] = qty;
+        if (qty) log.push({ id: "s0" + p.id + "-" + log.length, at: at.toISOString(), productId: p.id, name: p.name, key: v.key,
+                            change: qty, after: qty, reason: "opening", note: "Opening stock" });
+      });
+    });
+    return { stock: out, log };
+  }
+
+  return { generate, stock };
 })();
