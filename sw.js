@@ -1,7 +1,7 @@
 /* Service worker: saves the app's files on the phone so it opens instantly,
    even with weak or no signal. Bump VERSION whenever you change any file:
    installed apps see the new VERSION, update themselves and reload (see app.js). */
-const VERSION = "sib-v5";
+const VERSION = "sib-v6";
 const FILES = [
   "./", "./index.html", "./manifest.json", "./css/styles.css",
   "./vendor/jspdf.umd.min.js", "./js/config.js", "./js/utils.js", "./js/sample-data.js",
@@ -28,12 +28,16 @@ self.addEventListener("fetch", e => {
   const fromNetwork = req.mode === "navigate"
     ? fetch(req.url, { cache: "no-cache", credentials: "same-origin" }) // page loads can't take options directly
     : fetch(req, { cache: "no-cache" });
+  // The app is a single page, so if opening it fails (no signal, or GitHub briefly answering
+  // "404 not found" while it publishes an update), show the saved copy of index.html instead.
+  const saved = () => caches.match(req, { ignoreSearch: true })
+    .then(hit => hit || (req.mode === "navigate" ? caches.match("./index.html") : undefined));
   e.respondWith(
     fromNetwork
       .then(res => {
-        if (res.ok) { const copy = res.clone(); caches.open(VERSION).then(c => c.put(req, copy)); }
-        return res;
+        if (res.ok) { const copy = res.clone(); caches.open(VERSION).then(c => c.put(req, copy)); return res; }
+        return saved().then(hit => hit || res);
       })
-      .catch(() => caches.match(req, { ignoreSearch: true }))
+      .catch(() => saved())
   );
 });
